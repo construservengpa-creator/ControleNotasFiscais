@@ -851,6 +851,15 @@ main.content {
 /* Validador de NF: a aba usa a tela toda — menos espaço em volta e o quadro vai até o pé da janela
    (a altura é calculada em ajustarAlturaValidador). */
 main.content.validador-ativo { padding: 8px 10px 0; }
+/* trilha de navegação "Notas › Tela": "Notas" volta para o Quadro (tela inicial) */
+.page-crumb { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12.5px; color: var(--text-secondary); margin: 0 0 12px; }
+.page-crumb[hidden] { display: none; }
+.page-crumb .pc-sep { opacity: .6; }
+.page-crumb .pc-atual { color: var(--text-primary); font-weight: 600; }
+.page-crumb .pc-link { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; border-radius: 4px; }
+.page-crumb .pc-link:hover { color: var(--text-primary); text-decoration: underline; text-underline-offset: 2px; }
+.page-crumb .pc-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media print { .page-crumb { display: none !important; } }
 
 .view { display: none; }
 .view.active { display: block; }
@@ -1593,6 +1602,7 @@ input[type=checkbox]:focus-visible{outline:2px solid #22A35A;outline-offset:2px}
     </nav>
 
     <main class="content">
+      <div class="page-crumb" id="pageCrumb" role="navigation" aria-label="Você está em" hidden></div>
 
       <!-- ---------- QUADRO (KANBAN) ---------- -->
       <section class="view active" id="view-quadro">
@@ -3671,7 +3681,22 @@ function setupNav() {
   });
   setupArrastarSoltar();
 }
+function atualizarTrilha(view) {
+  const el = document.getElementById('pageCrumb');
+  if (!el) return;
+  const btn = document.querySelector(`nav.tabs button[data-view="${view}"]`);
+  el.innerHTML = '';
+  el.hidden = view === 'quadro' || !btn;
+  if (el.hidden) return;
+  const link = document.createElement('button');
+  link.type = 'button'; link.className = 'pc-link'; link.textContent = 'Notas'; link.title = 'Voltar para o Quadro';
+  link.addEventListener('click', () => switchView('quadro'));
+  const sep = document.createElement('span'); sep.className = 'pc-sep'; sep.textContent = '›';
+  const atual = document.createElement('span'); atual.className = 'pc-atual'; atual.textContent = btn.textContent.trim();
+  el.append(link, sep, atual);
+}
 function switchView(view) {
+  atualizarTrilha(view);
   document.querySelectorAll('nav.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('main .view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
   if (view === 'quadro') loadBoard(true);
