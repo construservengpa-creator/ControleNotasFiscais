@@ -1031,6 +1031,7 @@ table.data-table tbody tr:hover { background: var(--surface-1); }
 .badge.tag-frete { background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--baseline); }
 .badge.tag-sienge { background: rgba(76, 141, 255, 0.16); color: var(--series-blue); }
 .badge.tag-estoque { background: rgba(46, 160, 67, 0.16); color: #2e7d32; }
+.badge.tag-nacional { background: rgba(255, 179, 0, 0.18); color: #9a6b00; }
 
 /* ---------- KPI / stat tiles ---------- */
 .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 18px; }
@@ -1732,6 +1733,19 @@ input[type=checkbox]:focus-visible{outline:2px solid #22A35A;outline-offset:2px}
           </div>
           <div id="ctesEmpresasSelecao"></div>
           <div id="ctesImportarResultado"></div>
+        </div>
+        <div class="panel" id="ambienteNacionalPanel">
+          <h2>Ambiente Nacional — NF-e, CT-e e NFS-e</h2>
+          <p class="desc">Busca direto na Receita, com o certificado digital A1 de cada empresa: as <b>NF-e</b> e os <b>CT-e</b> pela Distribuição de Documentos Fiscais da SEFAZ (Ambiente Nacional) e as <b>NFS-e</b> pelo Ambiente de Dados Nacional (nfse.gov.br). Notas em que a empresa é destinatária/tomadora viram cards em "Importadas SIENGE" (marcadas <span class="badge tag-nacional">NACIONAL</span>) — ou completam a nota que já existe. Cada CT-e cujo tomador é empresa do grupo vai para o frete das notas fiscais que ele transporta, com o XML já anexado; sem nota correspondente, vira card próprio. Cancelamentos e cartas de correção entram como comentário no card. Documentos emitidos antes da data de início ficam registrados, mas não viram card. A SEFAZ só libera nova consulta de uma empresa 1 hora depois de entregar tudo o que havia.</p>
+          <div id="dfeConfig"></div>
+          <div class="filters-row" style="margin-top:12px;">
+            <button class="btn" id="dfeBuscarBtn" type="button">Buscar agora</button>
+            <button class="btn secondary" id="dfeAtualizarBtn" type="button">Atualizar painel</button>
+            <span id="dfeMsg" class="legend-note"></span>
+          </div>
+          <div id="dfeResultado"></div>
+          <div id="dfeEmpresas"><p class="legend-note">Carregando…</p></div>
+          <div id="dfeDocumentos"></div>
         </div>
       </section>
 
@@ -3528,6 +3542,7 @@ async function init() {
   setupAtribuicaoLote();
   setupImportarSienge();
   setupImportarCtes();
+  setupAmbienteNacional();
   setupAuditoriaFilters();
   setupRelatorioFilters();
 
@@ -3630,6 +3645,7 @@ function afterLogin(user) {
   document.getElementById('atribuicaoLotePanel').classList.add('hidden');
   document.getElementById('importarSiengePanel').classList.toggle('hidden', !pode('importar'));
   document.getElementById('importarCtesPanel').classList.toggle('hidden', !pode('importar'));
+  document.getElementById('ambienteNacionalPanel').classList.toggle('hidden', !pode('importar'));
   document.getElementById('novoUsuarioPanel').classList.toggle('hidden', !isAdmin);
   document.getElementById('novaObraPanel').classList.toggle('hidden', !pode('gerenciar_obras'));
 
@@ -3706,6 +3722,7 @@ function switchView(view) {
   if (view === 'perfis') loadPerfis();
   if (view === 'auditoria') loadAuditoria();
   if (view === 'relatorios') loadRelatorios();
+  if (view === 'importar-sienge' && pode('importar')) loadAmbienteNacional();
   document.querySelector('main.content').classList.toggle('validador-ativo', view === 'validador');
   if (view === 'validador') { const fr = document.getElementById('validadorFrame'); if (!fr.getAttribute('src')) fr.src = 'validador/?v=' + Date.now(); /* sempre a versão publicada mais recente (sem cache do navegador) */ ajustarAlturaValidador(); }
 }
@@ -4024,6 +4041,7 @@ function renderCard(nota, coluna) {
   badgesHtml += `<span class="badge prioridade-${nota.prioridade || 'media'}">Prioridade ${PRIORIDADE_LABELS[nota.prioridade] || 'Média'}</span>`;
   if (nota.origem === 'sienge') badgesHtml += `<span class="badge tag-sienge">SIENGE</span>`;
   if (nota.origem === 'estoque') badgesHtml += `<span class="badge tag-estoque">ESTOQUE</span>`;
+  if (nota.origem === 'nacional') badgesHtml += `<span class="badge tag-nacional" title="Importada do Ambiente Nacional (SEFAZ / nfse.gov.br)">NACIONAL</span>`;
   if (ehChaveCte(nota.chaveAcesso)) badgesHtml += `<span class="badge tag-frete">CT-e</span>`;
   if (nota.freteLancamentoPendente) badgesHtml += `<span class="badge prioridade-alta">🚚 Frete pendente</span>`;
   if (nota.frete === 'sim') badgesHtml += `<span class="badge tag-frete">Frete: Sim</span>`;
@@ -4067,7 +4085,7 @@ function renderCard(nota, coluna) {
   // distribuição — por isso, na prática, uma nota homologada não fica mais
   // visível aqui (só notas antigas homologadas antes dessa mudança).
   let homologacaoHtml = '';
-  const precisaHomologar = coluna === 'pendencias' && nota.origem === 'sienge';
+  const precisaHomologar = coluna === 'pendencias' && (nota.origem === 'sienge' || nota.origem === 'nacional');
   if (precisaHomologar) {
     if (nota.homologadoPor) {
       homologacaoHtml = `<div class="meta">✅ Recebimento homologado por ${escapeHtml(nota.homologadoPorNome || '—')} em ${fmtDateTime(nota.homologadoEm)}</div>`;
@@ -5274,6 +5292,242 @@ async function importarRelatorioCtes(candidatas, { escriturados, cancelados, for
   }
 }
 
+// ---------------------------------------------------------------------
+// Importação do Ambiente Nacional (NF-e e CT-e pela Distribuição DF-e da
+// SEFAZ, NFS-e pelo ADN — nfse.gov.br). A consulta é feita pela Edge
+// Function "importar-ambiente-nacional" com o certificado A1 de cada
+// empresa (guardado no Vault do Supabase); o painel lê o andamento pela
+// RPC rpc_dfe_painel. SQL: 20261202_importar_ambiente_nacional.sql.
+// ---------------------------------------------------------------------
+const DFE_TIPOS = { nfe: 'NF-e', cte: 'CT-e', nfse: 'NFS-e' };
+const DFE_SITUACAO = {
+  pendente: '⏳ Pendente', importado: '🆕 Card criado', vinculado: '🔗 Vinculado a card existente',
+  ignorado: '— Ignorado', erro: '⚠️ Erro',
+};
+const DFE_UFS = { '11': 'RO', '12': 'AC', '13': 'AM', '14': 'RR', '15': 'PA', '16': 'AP', '17': 'TO', '21': 'MA', '22': 'PI', '23': 'CE', '24': 'RN', '25': 'PB', '26': 'PE', '27': 'AL', '28': 'SE', '29': 'BA', '31': 'MG', '32': 'ES', '33': 'RJ', '35': 'SP', '41': 'PR', '42': 'SC', '43': 'RS', '50': 'MS', '51': 'MT', '52': 'GO', '53': 'DF' };
+let DFE_FILTRO = 'todos';
+
+function setupAmbienteNacional() {
+  const buscar = document.getElementById('dfeBuscarBtn');
+  if (!buscar) return;
+  buscar.addEventListener('click', () => buscarAmbienteNacional(null));
+  document.getElementById('dfeAtualizarBtn').addEventListener('click', loadAmbienteNacional);
+}
+
+// Chama a Edge Function e devolve o JSON (ou lança o erro com a mensagem dela).
+async function chamarAmbienteNacional(corpo) {
+  const { data, error } = await supabaseClient.functions.invoke('importar-ambiente-nacional', { body: corpo });
+  if (error) {
+    let mensagem = error.message;
+    try { const j = await error.context.json(); if (j && j.error) mensagem = j.error; } catch (e) { /* sem corpo JSON */ }
+    throw new Error(mensagem);
+  }
+  return data;
+}
+
+async function loadAmbienteNacional() {
+  const box = document.getElementById('dfeEmpresas');
+  if (!box) return;
+  const { data, error } = await supabaseClient.rpc('rpc_dfe_painel');
+  if (error) {
+    box.innerHTML = `<div class="dest-aviso dest-erro">Não foi possível carregar o painel do Ambiente Nacional: ${escapeHtml(error.message)}. Confira se o SQL 20261202_importar_ambiente_nacional.sql já foi aplicado.</div>`;
+    return;
+  }
+  renderDfeConfig(data.config || {});
+  renderDfeEmpresas(data.empresas || []);
+  renderDfeDocumentos(data.documentos || [], data.resumo || {});
+}
+
+function renderDfeConfig(cfg) {
+  const isAdmin = CURRENT_USER.role === 'admin';
+  const el = document.getElementById('dfeConfig');
+  const auto = cfg.buscaAutomatica
+    ? `ligada — de hora em hora, gravando em nome de ${escapeHtml(cfg.executarComo || '—')}`
+    : 'desligada (só pelo botão "Buscar agora")';
+  if (!isAdmin) {
+    el.innerHTML = `<p class="legend-note">Data de início: <b>${cfg.dataInicio ? fmtDate(cfg.dataInicio) : '—'}</b> · Busca automática: <b>${auto}</b>.</p>`;
+    return;
+  }
+  el.innerHTML = `
+    <div class="filters-row">
+      <div class="field"><label for="dfeDataInicio">Importar notas emitidas a partir de</label><input type="date" id="dfeDataInicio" value="${cfg.dataInicio || ''}" /></div>
+      <div class="field"><label><input type="checkbox" id="dfeAuto" ${cfg.buscaAutomatica ? 'checked' : ''} /> Busca automática (de hora em hora)</label></div>
+      <button class="btn secondary" id="dfeConfigSalvar" type="button">Salvar configuração</button>
+    </div>
+    <p class="legend-note">Busca automática: ${auto}.</p>`;
+  document.getElementById('dfeConfigSalvar').addEventListener('click', async () => {
+    const { error } = await supabaseClient.rpc('rpc_dfe_config', {
+      p_data_inicio: document.getElementById('dfeDataInicio').value || null,
+      p_busca_automatica: document.getElementById('dfeAuto').checked,
+    });
+    if (error) { toast(error.message, 'error'); return; }
+    toast('Configuração da importação do Ambiente Nacional salva.', 'success');
+    loadAmbienteNacional();
+  });
+}
+
+function dfeSituacaoConsulta(ctl) {
+  if (!ctl) return '<span class="legend-note">nunca consultado</span>';
+  const erro = ctl.status && !['137', '138', 'DOCUMENTOS_LOCALIZADOS', 'NENHUM_DOCUMENTO_LOCALIZADO'].includes(String(ctl.status));
+  const prox = ctl.proximaConsulta && new Date(ctl.proximaConsulta) > new Date() ? ` · próxima a partir de ${fmtDateTime(ctl.proximaConsulta)}` : '';
+  return `<span title="${escapeHtml(ctl.mensagem || '')}">${erro ? '⚠️ ' : ''}${ctl.ultimaConsulta ? fmtDateTime(ctl.ultimaConsulta) : '—'}</span>
+    <div class="legend-note">${escapeHtml(String(ctl.mensagem || '').slice(0, 120))}${prox} · NSU ${ctl.ultNsu ?? 0}</div>`;
+}
+
+function renderDfeEmpresas(empresas) {
+  const isAdmin = CURRENT_USER.role === 'admin';
+  const box = document.getElementById('dfeEmpresas');
+  box.innerHTML = `
+    <div style="overflow:auto;margin-top:8px;"><table class="data-table">
+      <thead><tr><th>Empresa</th><th>Certificado A1</th>${Object.values(DFE_TIPOS).map((t) => `<th>${t}</th>`).join('')}<th></th></tr></thead>
+      <tbody>${empresas.map((e, i) => {
+        const c = e.certificado;
+        const vencendo = c && c.validade && (new Date(c.validade) - new Date()) < 30 * 86400000;
+        const certHtml = c
+          ? `${escapeHtml(c.titular || '—')}<div class="legend-note">${c.cnpjCertificado ? formatarCnpj(c.cnpjCertificado) + ' · ' : ''}${vencendo ? '⚠️ ' : ''}válido até ${c.validade ? fmtDate(c.validade) : '—'} · UF ${DFE_UFS[c.uf] || c.uf}</div>`
+          : '<span class="legend-note">sem certificado</span>';
+        const tipos = (c && c.tipos) || [];
+        return `<tr>
+          <td>${escapeHtml(e.razaoSocial)}<div class="legend-note">${formatarCnpj(e.cnpj)}</div></td>
+          <td>${certHtml}</td>
+          ${Object.keys(DFE_TIPOS).map((t) => `<td>${c && tipos.includes(t) ? dfeSituacaoConsulta((e.controle || {})[t]) : '<span class="legend-note">—</span>'}</td>`).join('')}
+          <td style="white-space:nowrap;">
+            ${c ? `<button class="btn secondary small dfe-buscar-uma" data-idx="${i}" type="button">Buscar</button>` : ''}
+            ${isAdmin ? `<button class="btn secondary small dfe-cert" data-idx="${i}" type="button">${c ? 'Trocar certificado' : 'Cadastrar certificado'}</button>` : ''}
+            ${isAdmin && c ? `<button class="btn secondary small dfe-cert-remover" data-idx="${i}" type="button">Remover</button>` : ''}
+          </td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>`;
+  box.querySelectorAll('.dfe-buscar-uma').forEach((b) => b.addEventListener('click', () => buscarAmbienteNacional(empresas[b.dataset.idx].cnpj)));
+  box.querySelectorAll('.dfe-cert').forEach((b) => b.addEventListener('click', () => openCertificadoDfeModal(empresas[b.dataset.idx])));
+  box.querySelectorAll('.dfe-cert-remover').forEach((b) => b.addEventListener('click', async () => {
+    const e = empresas[b.dataset.idx];
+    if (!confirm(`Remover o certificado de ${e.razaoSocial}? A importação desta empresa para até um novo ser cadastrado.`)) return;
+    try {
+      await chamarAmbienteNacional({ acao: 'remover_certificado', cnpj: e.cnpj });
+      toast('Certificado removido.', 'success');
+      loadAmbienteNacional();
+    } catch (err) { toast(err.message, 'error'); }
+  }));
+}
+
+function renderDfeDocumentos(docs, resumo) {
+  const box = document.getElementById('dfeDocumentos');
+  const filtros = ['todos', 'importado', 'vinculado', 'ignorado', 'erro', 'pendente'];
+  const lista = DFE_FILTRO === 'todos' ? docs : docs.filter((d) => d.situacao === DFE_FILTRO);
+  const podeReprocessar = CURRENT_USER.role === 'admin' || CURRENT_USER.role === 'supervisor';
+  box.innerHTML = `
+    <div class="modal-section-title" style="margin-top:18px;">Documentos recebidos (últimos ${docs.length})</div>
+    <div class="filters-row">
+      ${filtros.map((f) => `<button class="btn ${DFE_FILTRO === f ? '' : 'secondary'} small dfe-filtro" data-f="${f}" type="button">${f === 'todos' ? 'Todos' : DFE_SITUACAO[f]}${f !== 'todos' && resumo[f] ? ' (' + resumo[f] + ')' : ''}</button>`).join('')}
+      ${podeReprocessar && (DFE_FILTRO === 'erro' || DFE_FILTRO === 'ignorado') && lista.length ? '<button class="btn secondary small" id="dfeReprocessar" type="button">Processar de novo os listados</button>' : ''}
+    </div>
+    ${lista.length ? `<div style="max-height:460px;overflow:auto;"><table class="data-table">
+      <thead><tr><th>Recebido</th><th>Tipo</th><th>Número</th><th>Emitente</th><th>Valor</th><th>Emissão</th><th>Situação</th></tr></thead>
+      <tbody>${lista.map((d) => `<tr>
+        <td>${fmtDateTime(d.recebidoEm)}</td>
+        <td>${DFE_TIPOS[d.tipo] || d.tipo}${d.categoria === 'evento' ? ' · evento' : d.categoria === 'resumo' ? ' · resumo' : ''}</td>
+        <td title="${escapeHtml(d.chave || '')}">${escapeHtml(d.numero || (d.chave || '').slice(-12) || '—')}${d.evento ? '<div class="legend-note">' + escapeHtml(d.evento) + '</div>' : ''}</td>
+        <td>${escapeHtml(d.emitente || '—')}</td>
+        <td>${d.valor != null ? fmtMoney(Number(d.valor)) : '—'}</td>
+        <td>${d.dataEmissao ? fmtDate(d.dataEmissao) : '—'}</td>
+        <td>${DFE_SITUACAO[d.situacao] || d.situacao}${d.notaId ? ` <a href="#" class="dfe-abrir" data-id="${d.notaId}">abrir card</a>` : ''}${d.mensagem ? '<div class="legend-note">' + escapeHtml(d.mensagem) + '</div>' : ''}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>` : '<p class="legend-note">Nenhum documento.</p>'}`;
+  box.querySelectorAll('.dfe-filtro').forEach((b) => b.addEventListener('click', () => { DFE_FILTRO = b.dataset.f; renderDfeDocumentos(docs, resumo); }));
+  box.querySelectorAll('.dfe-abrir').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); openDetalheModal(Number(a.dataset.id)); }));
+  const rep = document.getElementById('dfeReprocessar');
+  if (rep) rep.addEventListener('click', async () => {
+    const { data, error } = await supabaseClient.rpc('rpc_dfe_reprocessar', { p_ids: lista.map((d) => d.id) });
+    if (error) { toast(error.message, 'error'); return; }
+    toast(`${data} documento(s) voltaram para a fila. Clique em "Buscar agora" para processá-los.`, 'success');
+    loadAmbienteNacional();
+  });
+}
+
+async function buscarAmbienteNacional(cnpj) {
+  const btn = document.getElementById('dfeBuscarBtn');
+  const msg = document.getElementById('dfeMsg');
+  const resultado = document.getElementById('dfeResultado');
+  btn.disabled = true;
+  resultado.innerHTML = '';
+  msg.textContent = 'Consultando o Ambiente Nacional… (pode levar até 2 minutos)';
+  try {
+    const r = await chamarAmbienteNacional({ acao: 'buscar', ...(cnpj ? { cnpj } : {}) });
+    const p = r.processamento || {};
+    const novos = (r.consultas || []).reduce((n, c) => n + (c.novos || 0), 0);
+    const falhas = (r.consultas || []).filter((c) => c.erro);
+    let texto = `${novos} documento(s) novo(s) recebido(s): ${p.importados || 0} card(s) criado(s), ${p.vinculados || 0} vinculado(s) a cards existentes, ${p.ignorados || 0} ignorado(s)`;
+    if (p.erros) texto += `, ${p.erros} com erro`;
+    if (p.anexados) texto += `; ${p.anexados} XML(s) anexado(s)`;
+    texto += '.';
+    if (p.restantes) texto += ` Ainda há ${p.restantes} na fila — clique de novo para continuar.`;
+    toast(texto, falhas.length || p.erros ? 'error' : 'success');
+    if (falhas.length) {
+      resultado.innerHTML = `<div class="dest-aviso dest-erro" style="margin-top:8px;">Falhas na consulta:<ul style="margin:4px 0 0 18px;">${falhas.map((f) => `<li>${formatarCnpj(f.cnpj)} · ${DFE_TIPOS[f.tipo]}: ${escapeHtml(f.mensagem || f.status)}</li>`).join('')}</ul></div>`;
+    }
+    loadBoard();
+  } catch (e) {
+    toast('Falha na importação do Ambiente Nacional: ' + e.message, 'error');
+  } finally {
+    msg.textContent = '';
+    btn.disabled = false;
+    loadAmbienteNacional();
+  }
+}
+
+function openCertificadoDfeModal(empresa) {
+  const c = empresa.certificado || {};
+  const tipos = c.tipos || ['nfe', 'cte', 'nfse'];
+  showModal(`
+    <h3>Certificado A1 — ${escapeHtml(empresa.razaoSocial)}</h3>
+    <p style="font-size:13px;color:var(--text-secondary);">CNPJ consultado: ${formatarCnpj(empresa.cnpj)}. Use o certificado A1 (.pfx ou .p12) da própria empresa — a SEFAZ só entrega as NF-e e os CT-e de quem tem a mesma raiz de CNPJ do certificado. O arquivo e a senha ficam guardados cifrados no Vault do Supabase e só a rotina de importação consegue lê-los.</p>
+    <form id="dfeCertForm">
+      <div class="field"><label for="dfeCertArquivo">Arquivo do certificado (.pfx / .p12) *</label><input type="file" id="dfeCertArquivo" accept=".pfx,.p12,application/x-pkcs12" required /></div>
+      <div class="field"><label for="dfeCertSenha">Senha do certificado *</label><input type="password" id="dfeCertSenha" autocomplete="new-password" required /></div>
+      <div class="field"><label for="dfeCertUf">UF da empresa (cUFAutor)</label>
+        <select id="dfeCertUf">${Object.entries(DFE_UFS).map(([cod, sigla]) => `<option value="${cod}" ${(c.uf || '15') === cod ? 'selected' : ''}>${sigla}</option>`).join('')}</select></div>
+      <div class="field"><label>Buscar</label>
+        <div class="check-list" style="max-height:none;">${Object.entries(DFE_TIPOS).map(([t, rot]) => `<label><input type="checkbox" class="dfe-cert-tipo" value="${t}" ${tipos.includes(t) ? 'checked' : ''} /> ${rot}</label>`).join('')}</div></div>
+      <div class="error-msg" id="dfeCertErro"></div>
+      <div class="form-actions">
+        <button type="button" class="btn secondary" id="dfeCertCancelar">Cancelar</button>
+        <button type="submit" class="btn">Salvar certificado</button>
+      </div>
+    </form>
+  `);
+  document.getElementById('dfeCertCancelar').addEventListener('click', closeModal);
+  document.getElementById('dfeCertForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const erroEl = document.getElementById('dfeCertErro');
+    const enviar = ev.target.querySelector('button[type="submit"]');
+    erroEl.textContent = '';
+    const arquivo = document.getElementById('dfeCertArquivo').files[0];
+    if (!arquivo) { erroEl.textContent = 'Selecione o arquivo do certificado.'; return; }
+    if (arquivo.size > 100 * 1024) { erroEl.textContent = 'Arquivo grande demais para um certificado A1.'; return; }
+    const bytes = new Uint8Array(await arquivo.arrayBuffer());
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    enviar.disabled = true;
+    try {
+      const r = await chamarAmbienteNacional({
+        acao: 'salvar_certificado', cnpj: empresa.cnpj, pfxBase64: btoa(bin),
+        senha: document.getElementById('dfeCertSenha').value,
+        uf: document.getElementById('dfeCertUf').value,
+        tipos: Array.from(document.querySelectorAll('.dfe-cert-tipo')).filter((x) => x.checked).map((x) => x.value),
+      });
+      closeModal();
+      toast(`Certificado de ${r.titular || empresa.razaoSocial} salvo (válido até ${fmtDate(r.validade)}).${(r.avisos || []).length ? ' Atenção: ' + r.avisos.join(' ') : ''}`, (r.avisos || []).length ? 'error' : 'success');
+      loadAmbienteNacional();
+    } catch (e) {
+      erroEl.textContent = e.message;
+    } finally {
+      enviar.disabled = false;
+    }
+  });
+}
+
 // Concluir uma nota exige, por padrão, informar o nº do título lançado no
 // sistema financeiro — é o dado que o supervisor usa para localizar o
 // lançamento na revisão de "Finalização". Por isso a conclusão passa por um
@@ -6194,7 +6448,7 @@ async function openDetalheModal(id) {
         <div class="modal-main-col">
           <div style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">
             Valor: ${fmtMoney(nota.valor)} · Status atual: ${COLUNA_LABELS[nota.status]} · Prioridade: ${PRIORIDADE_LABELS[nota.prioridade] || 'Média'}<br/>
-            Origem: ${nota.origem === 'sienge' ? 'Importada do SIENGE' : nota.origem === 'estoque' ? 'Recebida no sistema de Estoque' : 'Cadastro manual'}<br/>
+            Origem: ${nota.origem === 'sienge' ? 'Importada do SIENGE' : nota.origem === 'estoque' ? 'Recebida no sistema de Estoque' : nota.origem === 'nacional' ? 'Importada do Ambiente Nacional (SEFAZ / nfse.gov.br)' : 'Cadastro manual'}<br/>
             ${nota.chaveAcesso ? 'Chave de acesso: ' + escapeHtml(nota.chaveAcesso) + '<br/>' : ''}
             ${nota.destinatario ? 'Destinatário: ' + escapeHtml(nota.destinatario) + '<br/>' : ''}
             ${nota.cnpjDestinatario ? 'CNPJ destinatário: ' + escapeHtml(nota.cnpjDestinatario) + '<br/>' : ''}
@@ -6202,7 +6456,7 @@ async function openDetalheModal(id) {
             ${nota.numeroTitulo ? '🧾 Nº do título: ' + escapeHtml(nota.numeroTitulo) + '<br/>' : ''}
             ${nota.homologadoPor
               ? '✅ Recebimento homologado por ' + escapeHtml(nota.homologadoPorNome || '—') + ' em ' + fmtDateTime(nota.homologadoEm) + (nota.homologacaoObs ? ' — ' + escapeHtml(nota.homologacaoObs) : '') + '<br/>'
-              : (nota.origem === 'sienge' && nota.status === 'pendencias' ? '🔒 Recebimento do material ainda não homologado.<br/>' : '')}
+              : ((nota.origem === 'sienge' || nota.origem === 'nacional') && nota.status === 'pendencias' ? '🔒 Recebimento do material ainda não homologado.<br/>' : '')}
             ${nota.lancamentoValidadoPor
               ? '✅ Lançamento validado e encerrado por ' + escapeHtml(nota.lancamentoValidadoPorNome || '—') + ' em ' + fmtDateTime(nota.lancamentoValidadoEm) + (nota.lancamentoValidadoObs ? ' — ' + escapeHtml(nota.lancamentoValidadoObs) : '') + '<br/>'
               : (nota.status === 'concluido' ? '🔒 Lançamento ainda não validado.<br/>' : '')}
@@ -6300,9 +6554,10 @@ async function openEditModal(id) {
           <div class="field">
             <label for="edOrigem">Origem da nota</label>
             <select id="edOrigem">
-              <option value="manual" ${nota.origem !== 'sienge' && nota.origem !== 'estoque' ? 'selected' : ''}>Cadastro manual</option>
+              <option value="manual" ${!['sienge', 'estoque', 'nacional'].includes(nota.origem) ? 'selected' : ''}>Cadastro manual</option>
               <option value="sienge" ${nota.origem === 'sienge' ? 'selected' : ''}>Importada do SIENGE</option>
               <option value="estoque" ${nota.origem === 'estoque' ? 'selected' : ''}>Recebida no sistema de Estoque</option>
+              <option value="nacional" ${nota.origem === 'nacional' ? 'selected' : ''}>Importada do Ambiente Nacional</option>
             </select>
           </div>
           ${podeMudarStatus ? `<div class="field"><label for="edStatus">Status</label><select id="edStatus">${statusOptions}</select></div>
@@ -6584,7 +6839,7 @@ function renderUltimosCadastros() {
         <td class="num">${fmtMoney(n.valor)}</td>
         <td>${n.vencimento ? fmtDate(n.vencimento) : '—'}</td>
         <td><span class="badge prioridade-${n.prioridade || 'media'}">${PRIORIDADE_LABELS[n.prioridade] || 'Média'}</span></td>
-        <td>${n.origem === 'sienge' ? '<span class="badge tag-sienge">SIENGE</span>' : n.origem === 'estoque' ? '<span class="badge tag-estoque">ESTOQUE</span>' : 'Manual'}</td>
+        <td>${n.origem === 'sienge' ? '<span class="badge tag-sienge">SIENGE</span>' : n.origem === 'estoque' ? '<span class="badge tag-estoque">ESTOQUE</span>' : n.origem === 'nacional' ? '<span class="badge tag-nacional">NACIONAL</span>' : 'Manual'}</td>
         <td>${COLUNA_LABELS[n.status]}</td>
         <td>
           <button class="btn secondary small" data-action="editar-lista" data-id="${n.id}">Editar</button>
