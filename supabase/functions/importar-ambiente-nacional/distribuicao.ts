@@ -15,7 +15,8 @@ export const URLS = {
 // Cadeia ICP-Brasil (PEM) opcional, para quando o runtime não reconhece o certificado do servidor
 // da SEFAZ/ADN ("unknown issuer"). Configure no secret DFE_CA_PEM da Edge Function.
 const CA_EXTRA = (Deno.env.get("DFE_CA_PEM") || "").trim();
-// "node" força o cliente node:https; o padrão tenta Deno.createHttpClient primeiro.
+// "node" força o cliente node:https (no runtime do Supabase ele falhou com certificado de cliente —
+// "Bad file descriptor"); o padrão é Deno.createHttpClient.
 const MODO_TLS = (Deno.env.get("DFE_TLS_MODO") || "").trim();
 
 type Resposta = { status: number; texto: string };
@@ -28,7 +29,8 @@ const clientes = new WeakMap<Credencial, any>();
 function clienteDeno(cred: Credencial) {
   if (MODO_TLS === "node" || typeof D.createHttpClient !== "function") return null;
   if (clientes.has(cred)) return clientes.get(cred);
-  const ca = CA_EXTRA ? { caCerts: [CA_EXTRA] } : {};
+  // Os servidores da SEFAZ (IIS) recusam HTTP/2 ("endpoint requires HTTP/1.1"): só HTTP/1.1.
+  const ca = { http1: true, http2: false, ...(CA_EXTRA ? { caCerts: [CA_EXTRA] } : {}) };
   let cliente;
   try {
     cliente = D.createHttpClient({ cert: cred.certPem, key: cred.keyPem, ...ca });
@@ -72,9 +74,9 @@ export async function requisicao(url: string, init: { method: string; headers: R
     return { status: r.status, texto: await r.text() };
   } catch (e) {
     if (ctrl.signal.aborted) throw new Error("Tempo esgotado na conexão com " + new URL(url).host);
-    // falha de TLS/conexão no cliente do Deno: tenta uma vez pelo node:https
-    console.error("fetch com certificado falhou; tentando node:https", e);
-    return await requisicaoNode(url, init, cred);
+    // deno-lint-ignore no-explicit-any
+    const causa = (e as any)?.cause?.message ?? (e as Error)?.message ?? String(e);
+    throw new Error(`Falha na conexão com ${new URL(url).host}: ${causa}`);
   } finally {
     clearTimeout(t);
   }
