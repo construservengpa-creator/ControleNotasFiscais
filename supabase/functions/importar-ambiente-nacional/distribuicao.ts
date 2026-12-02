@@ -2,9 +2,9 @@
 //   NF-e:  NFeDistribuicaoDFe (SEFAZ / Ambiente Nacional) — SOAP 1.2, distNSU, até 50 documentos por chamada
 //   CT-e:  CTeDistribuicaoDFe (SEFAZ / Ambiente Nacional) — SOAP 1.2, distNSU, até 50 documentos por chamada
 //   NFS-e: ADN (Ambiente de Dados Nacional, nfse.gov.br) — REST, /contribuintes/DFe/{NSU}, lotes de até 50
-import https from "node:https";
 import type { Credencial } from "./certificado.ts";
 import { achar, descompactarBase64, lerXml } from "./leitura.ts";
+import { requisicaoHttps } from "./tls.ts";
 
 export const URLS = {
   nfe: "https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx",
@@ -12,65 +12,81 @@ export const URLS = {
   nfse: "https://adn.nfse.gov.br/contribuintes/DFe",
 };
 
-// Cadeia ICP-Brasil (PEM) opcional, para quando o runtime não reconhece o certificado do servidor
-// da SEFAZ/ADN ("unknown issuer"). Configure no secret DFE_CA_PEM da Edge Function.
+// Raiz da cadeia dos servidores da SEFAZ (www1.nfe / www1.cte: AC SERPRO AR46 OV TLS CA 2025 → GlobalSign
+// Root R46, válida até 2046). Outras raízes podem ser acrescentadas no secret DFE_CA_PEM (PEM).
+const GLOBALSIGN_ROOT_R46 = `-----BEGIN CERTIFICATE-----
+MIIFWjCCA0KgAwIBAgISEdK7udcjGJ5AXwqdLdDfJWfRMA0GCSqGSIb3DQEBDAUA
+MEYxCzAJBgNVBAYTAkJFMRkwFwYDVQQKExBHbG9iYWxTaWduIG52LXNhMRwwGgYD
+VQQDExNHbG9iYWxTaWduIFJvb3QgUjQ2MB4XDTE5MDMyMDAwMDAwMFoXDTQ2MDMy
+MDAwMDAwMFowRjELMAkGA1UEBhMCQkUxGTAXBgNVBAoTEEdsb2JhbFNpZ24gbnYt
+c2ExHDAaBgNVBAMTE0dsb2JhbFNpZ24gUm9vdCBSNDYwggIiMA0GCSqGSIb3DQEB
+AQUAA4ICDwAwggIKAoICAQCsrHQy6LNl5brtQyYdpokNRbopiLKkHWPd08EsCVeJ
+OaFV6Wc0dwxu5FUdUiXSE2te4R2pt32JMl8Nnp8semNgQB+msLZ4j5lUlghYruQG
+vGIFAha/r6gjA7aUD7xubMLL1aa7DOn2wQL7Id5m3RerdELv8HQvJfTqa1VbkNud
+316HCkD7rRlr+/fKYIje2sGP1q7Vf9Q8g+7XFkyDRTNrJ9CG0Bwta/OrffGFqfUo
+0q3v84RLHIf8E6M6cqJaESvWJ3En7YEtbWaBkoe0G1h6zD8K+kZPTXhc+CtI4wSE
+y132tGqzZfxCnlEmIyDLPRT5ge1lFgBPGmSXZgjPjHvjK8Cd+RTyG/FWaha/LIWF
+zXg4mutCagI0GIMXTpRW+LaCtfOW3T3zvn8gdz57GSNrLNRyc0NXfeD412lPFzYE
++cCQYDdF3uYM2HSNrpyibXRdQr4G9dlkbgIQrImwTDsHTUB+JMWKmIJ5jqSngiCN
+I/onccnfxkF0oE32kRbcRoxfKWMxWXEM2G/CtjJ9++ZdU6Z+Ffy7dXxd7Pj2Fxzs
+x2sZy/N78CsHpdlseVR2bJ0cpm4O6XkMqCNqo98bMDGfsVR7/mrLZqrcZdCinkqa
+ByFrgY/bxFn63iLABJzjqls2k+g9vXqhnQt2sQvHnf3PmKgGwvgqo6GDoLclcqUC
+4wIDAQABo0IwQDAOBgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAdBgNV
+HQ4EFgQUA1yrc4GHqMywptWU4jaWSf8FmSwwDQYJKoZIhvcNAQEMBQADggIBAHx4
+7PYCLLtbfpIrXTncvtgdokIzTfnvpCo7RGkerNlFo048p9gkUbJUHJNOxO97k4Vg
+JuoJSOD1u8fpaNK7ajFxzHmuEajwmf3lH7wvqMxX63bEIaZHU1VNaL8FpO7XJqti
+2kM3S+LGteWygxk6x9PbTZ4IevPuzz5i+6zoYMzRx6Fcg0XERczzF2sUyQQCPtIk
+pnnpHs6i58FZFZ8d4kuaPp92CC1r2LpXFNqD6v6MVenQTqnMdzGxRBF6XLE+0xRF
+FRhiJBPSy03OXIPBNvIQtQ6IbbjhVp+J3pZmOUdkLG5NrmJ7v2B0GbhWrJKsFjLt
+rWhV/pi60zTe9Mlhww6G9kuEYO4Ne7UyWHmRVSyBQ7N0H3qqJZ4d16GLuc1CLgSk
+ZoNNiTW2bKg2SnkheCLQQrzRQDGQob4Ez8pn7fXwgNNgyYMqIgXQBztSvwyeqiv5
+u+YfjyW6hY0XHgL+XVAEV8/+LbzvXMAaq7afJMbfc2hIkCwU9D9SGuTSyxTDYWnP
+4vkYxboznxSjBF25cfe1lNj2M8FawTSLfJvdkzrnE6JwYZ+vj+vYxXX4M2bUdGc6
+N3ec592kD3ZDZopD8p/7DEJ4Y9HiD2971KE9dJeFt0g5QdYg/NA6s/rob8SKunE3
+vouXsXgxT7PntgMTzlSdriVZzH81Xwj3QEUxeCp6
+-----END CERTIFICATE-----`;
 const CA_EXTRA = (Deno.env.get("DFE_CA_PEM") || "").trim();
-// "node" força o cliente node:https (no runtime do Supabase ele falhou com certificado de cliente —
-// "Bad file descriptor"); o padrão é Deno.createHttpClient.
-const MODO_TLS = (Deno.env.get("DFE_TLS_MODO") || "").trim();
+const AUTORIDADES_SEFAZ = [GLOBALSIGN_ROOT_R46, ...(CA_EXTRA.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [])];
 
+type Init = { method: string; headers: Record<string, string>; body?: string };
 type Resposta = { status: number; texto: string };
 
+// SEFAZ (NF-e e CT-e): cliente TLS próprio (tls.ts). O TLS do runtime não serve: a NF-e pede o
+// certificado por renegociação e a CT-e não aceita as cifras GCM.
+async function requisicaoSefaz(url: string, init: Init, cred: Credencial): Promise<Resposta> {
+  try {
+    const r = await requisicaoHttps(url, init, { certPem: cred.certPem, keyPem: cred.keyPem, autoridades: AUTORIDADES_SEFAZ, tempoMs: 60_000 });
+    return { status: r.status, texto: r.texto };
+  } catch (e) {
+    throw new Error(`Falha na conexão com ${new URL(url).host}: ${(e as Error)?.message ?? e}`);
+  }
+}
+
+// ADN (NFS-e): TLS do runtime (Deno.createHttpClient), só HTTP/1.1.
 // deno-lint-ignore no-explicit-any
 const D = Deno as any;
 // deno-lint-ignore no-explicit-any
 const clientes = new WeakMap<Credencial, any>();
 
 function clienteDeno(cred: Credencial) {
-  if (MODO_TLS === "node" || typeof D.createHttpClient !== "function") return null;
   if (clientes.has(cred)) return clientes.get(cred);
-  // Os servidores da SEFAZ (IIS) recusam HTTP/2 ("endpoint requires HTTP/1.1"): só HTTP/1.1.
-  const ca = { http1: true, http2: false, ...(CA_EXTRA ? { caCerts: [CA_EXTRA] } : {}) };
+  const op = { http1: true, http2: false, ...(CA_EXTRA ? { caCerts: [CA_EXTRA] } : {}) };
   let cliente;
   try {
-    cliente = D.createHttpClient({ cert: cred.certPem, key: cred.keyPem, ...ca });
+    cliente = D.createHttpClient({ cert: cred.certPem, key: cred.keyPem, ...op });
   } catch (_e) {
     // versões antigas do Deno usavam outros nomes
-    cliente = D.createHttpClient({ certChain: cred.certPem, privateKey: cred.keyPem, ...ca });
+    cliente = D.createHttpClient({ certChain: cred.certPem, privateKey: cred.keyPem, ...op });
   }
   clientes.set(cred, cliente);
   return cliente;
 }
 
-function requisicaoNode(url: string, init: { method: string; headers: Record<string, string>; body?: string }, cred: Credencial): Promise<Resposta> {
-  return new Promise((resolve, reject) => {
-    const req = https.request(url, {
-      method: init.method, headers: init.headers, cert: cred.certPem, key: cred.keyPem,
-      ...(CA_EXTRA ? { ca: CA_EXTRA } : {}),
-    }, (res) => {
-      const partes: Uint8Array[] = [];
-      res.on("data", (c: Uint8Array) => partes.push(c));
-      res.on("end", () => {
-        const total = new Uint8Array(partes.reduce((n, p) => n + p.length, 0));
-        let o = 0; for (const p of partes) { total.set(p, o); o += p.length; }
-        resolve({ status: res.statusCode ?? 0, texto: new TextDecoder().decode(total) });
-      });
-      res.on("error", reject);
-    });
-    req.setTimeout(60_000, () => req.destroy(new Error("Tempo esgotado na conexão com " + new URL(url).host)));
-    req.on("error", reject);
-    if (init.body) req.write(init.body);
-    req.end();
-  });
-}
-
-export async function requisicao(url: string, init: { method: string; headers: Record<string, string>; body?: string }, cred: Credencial): Promise<Resposta> {
-  const cliente = clienteDeno(cred);
-  if (!cliente) return await requisicaoNode(url, init, cred);
+async function requisicaoAdn(url: string, init: Init, cred: Credencial): Promise<Resposta> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 60_000);
   try {
-    const r = await fetch(url, { ...init, client: cliente, signal: ctrl.signal } as RequestInit);
+    const r = await fetch(url, { ...init, client: clienteDeno(cred), signal: ctrl.signal } as RequestInit);
     return { status: r.status, texto: await r.text() };
   } catch (e) {
     if (ctrl.signal.aborted) throw new Error("Tempo esgotado na conexão com " + new URL(url).host);
@@ -107,7 +123,7 @@ export async function consultarSefaz(tipo: "nfe" | "cte", cred: Credencial, uf: 
   const acao = tipo === "nfe"
     ? "http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse"
     : "http://www.portalfiscal.inf.br/cte/wsdl/CTeDistribuicaoDFe/cteDistDFeInteresse";
-  const r = await requisicao(URLS[tipo], {
+  const r = await requisicaoSefaz(URLS[tipo], {
     method: "POST",
     headers: { "Content-Type": `application/soap+xml; charset=utf-8; action="${acao}"` },
     body: envelope(tipo, uf, cnpj, ultNsu),
@@ -142,7 +158,7 @@ export async function consultarSefaz(tipo: "nfe" | "cte", cred: Credencial, uf: 
 export async function consultarAdn(cred: Credencial, cnpj: string, ultNsu: number): Promise<Lote> {
   // a consulta devolve os documentos a partir do NSU informado; repetir o último é inofensivo (o banco ignora repetidos)
   const url = `${URLS.nfse}/${ultNsu}?cnpjConsulta=${cnpj}&lote=true`;
-  const r = await requisicao(url, { method: "GET", headers: { Accept: "application/json" } }, cred);
+  const r = await requisicaoAdn(url, { method: "GET", headers: { Accept: "application/json" } }, cred);
   // deno-lint-ignore no-explicit-any
   let corpo: any = null;
   try { corpo = r.texto ? JSON.parse(r.texto) : null; } catch (_e) { corpo = null; }

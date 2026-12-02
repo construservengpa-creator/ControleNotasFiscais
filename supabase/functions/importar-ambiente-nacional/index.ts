@@ -12,8 +12,8 @@
 // SQL: supabase/migrations/20261202_importar_ambiente_nacional.sql (tabelas dfe_*, RPCs).
 // Publicada no projeto Supabase kygainafarusnsstvvhc com verify_jwt = false: o agendamento não tem
 // login; o token do usuário é conferido aqui.
-// Secrets opcionais: DFE_CA_PEM (cadeia ICP-Brasil, se o runtime não reconhecer o certificado do
-// servidor da SEFAZ/ADN) e DFE_TLS_MODO=node (usa node:https em vez de Deno.createHttpClient).
+// NF-e e CT-e usam um cliente TLS próprio (tls.ts): a SEFAZ pede o certificado por renegociação TLS e
+// não aceita as cifras do TLS do runtime. Secret opcional: DFE_CA_PEM (raízes extras, em PEM).
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { abrirPfx, type Credencial } from "./certificado.ts";
 import { consultarAdn, consultarSefaz, type Lote } from "./distribuicao.ts";
