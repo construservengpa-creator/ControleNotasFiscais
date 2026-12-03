@@ -2360,9 +2360,15 @@ async function shapeNotas(rows) {
       const m = {}; (data || []).forEach((o) => { m[o.id] = o.nome; }); return m;
     })(),
     (async () => {
-      const { data } = await supabaseClient.from('anexos').select('nota_id,categoria').in('nota_id', notaIds);
+      // Em blocos de ids (URL curta) e paginado (limite de 1000 linhas).
+      const data = [];
+      for (let i = 0; i < notaIds.length; i += 300) {
+        const bloco = notaIds.slice(i, i + 300);
+        data.push(...await buscarTodasPaginas(() => supabaseClient.from('anexos')
+          .select('id,nota_id,categoria').in('nota_id', bloco).order('id')).catch(() => []));
+      }
       const m = {};
-      (data || []).forEach((a) => {
+      data.forEach((a) => {
         m[a.nota_id] = m[a.nota_id] || { nota: 0, frete: 0 };
         if (a.categoria === 'frete') m[a.nota_id].frete++; else m[a.nota_id].nota++;
       });
@@ -2677,9 +2683,11 @@ async function apiGet(path) {
   }
 
   if (pathname === '/api/notas') {
-    const { data, error } = await supabaseClient.from('notas').select('*').order('created_at', { ascending: false });
-    throwSupabaseError(error);
-    return { notas: await shapeNotas(data || []) };
+    // O Supabase devolve no máximo 1000 linhas por consulta: sem paginar, as
+    // notas mais antigas (além das 1000 mais recentes) sumiam do Quadro.
+    const data = await buscarTodasPaginas(() => supabaseClient.from('notas').select('*')
+      .order('created_at', { ascending: false }).order('id', { ascending: false }));
+    return { notas: await shapeNotas(data) };
   }
 
   if (seg[1] === 'notas' && seg.length === 3 && seg[2] !== 'distribuir-lote') {
