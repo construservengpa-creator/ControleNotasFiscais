@@ -99,7 +99,6 @@ export class ConexaoTls {
   private hsBuf: Bytes = new Uint8Array(0);
   private verifyCliente: Bytes = new Uint8Array(0);
   private verifyServidor: Bytes = new Uint8Array(0);
-  private chavePriv: forge.pki.rsa.PrivateKey;
   private cadeiaCliente: Bytes[];
   private dadosApp: Bytes[] = [];
   private fechado = false;
@@ -109,7 +108,6 @@ export class ConexaoTls {
   certificadoEnviado = false;
 
   constructor(private op: OpcoesTls) {
-    this.chavePriv = forge.pki.privateKeyFromPem(op.keyPem) as forge.pki.rsa.PrivateKey;
     this.cadeiaCliente = (op.certPem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [])
       .map((p) => deBin(forge.pem.decode(p)[0].body));
     if (!this.cadeiaCliente.length) throw new ErroTls("Certificado do cliente vazio.");
@@ -282,7 +280,7 @@ export class ConexaoTls {
     while (true) {
       m = await this.lerMensagem(transcricao);
       if (m.tipo === HS.certificado) this.lerCertificados(m.corpo);
-      else if (m.tipo === HS.serverKeyExchange) pontoServidor = this.conferirServerKeyExchange(m.corpo, rCliente, rServidor);
+      else if (m.tipo === HS.serverKeyExchange) pontoServidor = await this.conferirServerKeyExchange(m.corpo, rCliente, rServidor);
       else if (m.tipo === HS.certRequest) pedeCertificado = true;
       else if (m.tipo === HS.serverHelloDone) break;
       else throw new ErroTls("Mensagem TLS inesperada (" + m.tipo + ").");
@@ -301,9 +299,7 @@ export class ConexaoTls {
     const preMestre = new Uint8Array(await sub.deriveBits({ name: "ECDH", public: chaveServidor } as EcdhKeyDeriveParams, par.privateKey, 256));
     const mestre = await prf(preMestre, "master secret", juntar(rCliente, rServidor), 48);
     if (pedeCertificado) {
-      const md = forge.md.sha256.create();
-      md.update(binStr(juntar(...transcricao)));
-      const assinatura = deBin(this.chavePriv.sign(md));
+      const assinatura = new Uint8Array(await sub.sign("RSASSA-PKCS1-v1_5", await chaveAssinatura(this.op.keyPem), buf(juntar(...transcricao))));
       await this.enviarMensagem(HS.certVerify, juntar(new Uint8Array([4, 1]), vetor16(assinatura)), transcricao);
     }
 
@@ -378,7 +374,7 @@ export class ConexaoTls {
     }
   }
 
-  private conferirServerKeyExchange(corpo: Bytes, rCliente: Bytes, rServidor: Bytes): Bytes {
+  private async conferirServerKeyExchange(corpo: Bytes, rCliente: Bytes, rServidor: Bytes): Promise<Bytes> {
     if (corpo[0] !== 3 || le16(corpo, 1) !== 23) throw new ErroTls("Curva ECDHE não suportada pelo cliente.");
     const tamPonto = corpo[3];
     const params = corpo.subarray(0, 4 + tamPonto);
@@ -388,13 +384,15 @@ export class ConexaoTls {
     o += 2;
     const assinatura = corpo.subarray(o + 2, o + 2 + le16(corpo, o));
     if (sigAlg !== 1) throw new ErroTls("Assinatura do servidor não é RSA.");
-    const md = hashAlg === 2 ? forge.md.sha1.create() : hashAlg === 4 ? forge.md.sha256.create()
-      : hashAlg === 5 ? forge.md.sha384.create() : hashAlg === 6 ? forge.md.sha512.create() : null;
-    if (!md) throw new ErroTls("Hash de assinatura do servidor não suportado.");
-    md.update(binStr(juntar(rCliente, rServidor, params)));
-    const pub = this.certificadoServidor!.publicKey as forge.pki.rsa.PublicKey;
+    const hash = ({ 2: "SHA-1", 4: "SHA-256", 5: "SHA-384", 6: "SHA-512" } as Record<number, string>)[hashAlg];
+    if (!hash) throw new ErroTls("Hash de assinatura do servidor não suportado.");
+    // RSA pela WebCrypto (nativa): o node-forge, em JavaScript puro, gasta CPU demais no limite da Edge Function
+    const spki = deBin(forge.asn1.toDer(forge.pki.publicKeyToAsn1(this.certificadoServidor!.publicKey)).getBytes());
     let ok = false;
-    try { ok = pub.verify(md.digest().bytes(), binStr(assinatura)); } catch (_e) { ok = false; }
+    try {
+      const pub = await sub.importKey("spki", buf(spki), { name: "RSASSA-PKCS1-v1_5", hash }, false, ["verify"]);
+      ok = await sub.verify("RSASSA-PKCS1-v1_5", pub, buf(assinatura), buf(juntar(rCliente, rServidor, params)));
+    } catch (_e) { ok = false; }
     if (!ok) throw new ErroTls("Assinatura ECDHE do servidor inválida.");
     return ponto;
   }
@@ -424,9 +422,29 @@ export class ConexaoTls {
     }
   }
 
+  // a conexão continua utilizável para outra requisição (keep-alive)?
+  get aberta() { return !this.fechado && !this.fimEntrada && !this.encerrada; }
+  private encerrada = false;
+
   fechar() {
+    this.encerrada = true;
     try { this.conn?.close(); } catch (_e) { /* já fechada */ }
   }
+}
+
+// Chave privada do cliente na WebCrypto (PKCS#8; PKCS#1 é convertido), guardada para as próximas conexões.
+const chavesAssinatura = new Map<string, Promise<CryptoKey>>();
+function chaveAssinatura(keyPem: string): Promise<CryptoKey> {
+  let k = chavesAssinatura.get(keyPem);
+  if (!k) {
+    const pem = /BEGIN RSA PRIVATE KEY/.test(keyPem)
+      ? forge.pki.privateKeyInfoToPem(forge.pki.wrapRsaPrivateKey(forge.pki.privateKeyToAsn1(forge.pki.privateKeyFromPem(keyPem))))
+      : keyPem;
+    const der = deBin(forge.pem.decode(pem)[0].body);
+    k = sub.importKey("pkcs8", buf(der), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    chavesAssinatura.set(keyPem, k);
+  }
+  return k;
 }
 
 function ext(tipo: number, dados: Bytes) { return juntar(u16(tipo), vetor16(dados)); }
@@ -439,36 +457,119 @@ function seqBytes(n: bigint): Bytes {
 // ------------------------------------------------------------------------------------- HTTP/1.1 por cima
 export type RespostaHttp = { status: number; cabecalhos: Record<string, string>; texto: string };
 
-export async function requisicaoHttps(
-  url: string,
-  init: { method: string; headers: Record<string, string>; body?: string },
-  op: Omit<OpcoesTls, "host" | "porta">,
-): Promise<RespostaHttp> {
-  const u = new URL(url);
-  const con = new ConexaoTls({ ...op, host: u.hostname, porta: u.port ? Number(u.port) : 443 });
-  const tempo = op.tempoMs ?? 60_000;
-  let estourou = false;
-  const t = setTimeout(() => { estourou = true; con.fechar(); }, tempo);
-  try {
-    await con.conectar();
-    const corpo = init.body ? te.encode(init.body) : new Uint8Array(0);
-    const cab = { Host: u.host, Connection: "close", "User-Agent": "ControleNotasFiscais", ...init.headers, ...(init.body !== undefined ? { "Content-Length": String(corpo.length) } : {}) };
-    const linhas = `${init.method} ${u.pathname}${u.search} HTTP/1.1\r\n` + Object.entries(cab).map(([k, v]) => `${k}: ${v}`).join("\r\n") + "\r\n\r\n";
-    await con.enviar(juntar(te.encode(linhas), corpo));
-    let bruto: Bytes = new Uint8Array(0);
-    while (true) {
-      const parte = await con.receber();
-      if (!parte) break;
-      bruto = juntar(bruto, parte);
-      if (respostaCompleta(bruto)) break;
+type InitHttp = { method: string; headers: Record<string, string>; body?: string };
+
+// Cliente HTTPS para um servidor, reaproveitando a conexão TLS entre requisições (keep-alive): o aperto de
+// mão com renegociação e certificado do cliente acontece uma vez só, e não a cada lote.
+export class ClienteHttps {
+  private con: ConexaoTls | null = null;
+  private chave = "";
+  constructor(private op: Omit<OpcoesTls, "host" | "porta">) {}
+
+  async requisicao(url: string, init: InitHttp, manter = true): Promise<RespostaHttp> {
+    const u = new URL(url);
+    const chave = u.host;
+    if (this.con && (this.chave !== chave || !this.con.aberta)) this.fechar();
+    // numa conexão reaproveitada, o servidor pode tê-la fechado por inatividade: tenta de novo numa nova
+    const reaproveitada = !!this.con;
+    try {
+      return await this.umaVez(u, init, manter);
+    } catch (e) {
+      this.fechar();
+      if (!reaproveitada || !(e instanceof ErroConexaoReaproveitada)) throw e instanceof ErroConexaoReaproveitada ? e.causa : e;
+      return await this.umaVez(u, init, manter);
     }
-    return interpretarHttp(bruto);
-  } catch (e) {
-    if (estourou) throw new ErroTls("Tempo esgotado na conexão com " + u.hostname);
-    throw e;
+  }
+
+  private async umaVez(u: URL, init: InitHttp, manter: boolean): Promise<RespostaHttp> {
+    const nova = !this.con;
+    if (nova) {
+      this.con = new ConexaoTls({ ...this.op, host: u.hostname, porta: u.port ? Number(u.port) : 443 });
+      this.chave = u.host;
+    }
+    const con = this.con!;
+    con.renegociacoes = 0; // o limite de renegociações vale por requisição
+    let estourou = false;
+    const t = setTimeout(() => { estourou = true; con.fechar(); }, this.op.tempoMs ?? 60_000);
+    let recebeuAlgo = false;
+    try {
+      if (nova) await con.conectar();
+      const corpo = init.body ? te.encode(init.body) : new Uint8Array(0);
+      const cabReq = {
+        Host: u.host, Connection: manter ? "keep-alive" : "close", "User-Agent": "ControleNotasFiscais", ...init.headers,
+        ...(init.body !== undefined ? { "Content-Length": String(corpo.length) } : {}),
+      };
+      const linhas = `${init.method} ${u.pathname}${u.search} HTTP/1.1\r\n` + Object.entries(cabReq).map(([k, v]) => `${k}: ${v}`).join("\r\n") + "\r\n\r\n";
+      await con.enviar(juntar(te.encode(linhas), corpo));
+      // lê até a resposta terminar: Content-Length, fim dos blocos (chunked) ou fechamento da conexão
+      const partes: Bytes[] = [];
+      let total = 0;
+      let cab: { tamCab: number; tamCorpo: number | null; chunked: boolean } | null = null;
+      let completa = false;
+      while (true) {
+        const parte = await con.receber();
+        if (!parte) break;
+        recebeuAlgo = true;
+        partes.push(parte);
+        total += parte.length;
+        if (!cab) {
+          const s = separarCabecalho(juntar(...partes));
+          if (s) {
+            const h = cabecalhos(s.cab);
+            cab = {
+              tamCab: total - s.corpo.length,
+              tamCorpo: h["content-length"] !== undefined ? Number(h["content-length"]) : null,
+              chunked: (h["transfer-encoding"] ?? "").toLowerCase().includes("chunked"),
+            };
+          }
+        }
+        if (cab) {
+          if (cab.tamCorpo !== null) { if (total - cab.tamCab >= cab.tamCorpo) { completa = true; break; } }
+          else if (cab.chunked && terminaEmBlocoFinal(partes) && respostaCompleta(juntar(...partes))) { completa = true; break; }
+        }
+      }
+      const bruto = juntar(...partes);
+      if (!separarCabecalho(bruto)) throw new ErroTls(bruto.length ? "Resposta HTTP incompleta." : "O servidor fechou a conexão sem responder.");
+      const r = interpretarHttp(bruto);
+      if (!manter || !completa || (r.cabecalhos["connection"] ?? "").toLowerCase() === "close") this.fechar();
+      return r;
+    } catch (e) {
+      if (estourou) throw new ErroTls("Tempo esgotado na conexão com " + u.hostname);
+      if (!nova && !recebeuAlgo) throw new ErroConexaoReaproveitada(e);
+      throw e;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  fechar() {
+    this.con?.fechar();
+    this.con = null;
+  }
+}
+
+// os últimos bytes recebidos são "0\r\n\r\n" (último bloco de uma resposta chunked)?
+function terminaEmBlocoFinal(partes: Bytes[]): boolean {
+  const fim = [48, 13, 10, 13, 10];
+  let i = fim.length - 1;
+  for (let p = partes.length - 1; p >= 0 && i >= 0; p--) {
+    const b = partes[p];
+    for (let j = b.length - 1; j >= 0 && i >= 0; j--, i--) if (b[j] !== fim[i]) return false;
+  }
+  return i < 0;
+}
+
+class ErroConexaoReaproveitada extends Error {
+  constructor(public causa: unknown) { super(String((causa as Error)?.message ?? causa)); }
+}
+
+// Uma requisição avulsa (conexão nova, fechada no fim).
+export async function requisicaoHttps(url: string, init: InitHttp, op: Omit<OpcoesTls, "host" | "porta">): Promise<RespostaHttp> {
+  const c = new ClienteHttps(op);
+  try {
+    return await c.requisicao(url, init, false);
   } finally {
-    clearTimeout(t);
-    con.fechar();
+    c.fechar();
   }
 }
 

@@ -16,7 +16,7 @@
 // não aceita as cifras do TLS do runtime. Secret opcional: DFE_CA_PEM (raízes extras, em PEM).
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { abrirPfx, type Credencial } from "./certificado.ts";
-import { consultarAdn, consultarSefaz, type Lote } from "./distribuicao.ts";
+import { consultarAdn, consultarSefaz, encerrarConexoes, iniciarExecucao, type Lote } from "./distribuicao.ts";
 import { type Documento, interpretarCTe, interpretarNFe, interpretarNFSe } from "./leitura.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -25,6 +25,9 @@ const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ANEXO_BUCKET = "anexos";
 const TEMPO_MAXIMO_MS = 110_000;   // para de abrir consultas novas depois disso (limite da Edge Function)
 const LOTES_POR_CONSULTA = 40;      // no máximo 40 × 50 documentos por empresa/ambiente em cada execução
+// A Edge Function tem só ~2 s de CPU por execução: ler (descompactar e interpretar) cada documento custa
+// ~0,4 ms. Passado este total, as consultas param e continuam na próxima execução (botão ou agendamento).
+const DOCUMENTOS_POR_EXECUCAO = 1000;
 const TIPOS = ["nfe", "cte", "nfse"] as const;
 type Tipo = typeof TIPOS[number];
 
@@ -52,6 +55,7 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ error: "JSON inválido." }, 400); }
   const acao = String(body.acao ?? "");
 
+  iniciarExecucao();
   try {
     // ---------------------------------------------------------------- agendamento (pg_cron)
     if (acao === "agendado") {
@@ -60,8 +64,11 @@ Deno.serve(async (req) => {
       if (!ok) return json({ error: "Não autorizado." }, 401);
       const { data: cfg } = await admin.from("dfe_config").select("busca_automatica, executar_como").eq("id", true).single();
       if (!cfg?.busca_automatica) return json({ ok: true, mensagem: "Busca automática desligada." });
+      const chamar = (lim: number) => admin.rpc("dfe_processar_agendado", { p_limite: lim });
+      // primeiro os documentos que ficaram pendentes de uma execução interrompida
+      const anterior = await processar(admin, chamar, cfg.executar_como);
       const consultas = await buscarTudo(admin, null, false);
-      const processamento = await processar(admin, (lim) => admin.rpc("dfe_processar_agendado", { p_limite: lim }), cfg.executar_como);
+      const processamento = somar(anterior, await processar(admin, chamar, cfg.executar_como));
       return json({ consultas, processamento });
     }
 
@@ -113,8 +120,10 @@ Deno.serve(async (req) => {
         return json({ error: "Seu perfil não tem permissão para importar notas." }, 403);
       }
       const cnpj = body.cnpj ? String(body.cnpj).replace(/\D/g, "") : null;
+      const chamar = (lim: number) => usuario.rpc("rpc_dfe_processar", { p_limite: lim });
+      const anterior = await processar(admin, chamar, perfil.id);
       const consultas = await buscarTudo(admin, cnpj, true);
-      const processamento = await processar(admin, (lim) => usuario.rpc("rpc_dfe_processar", { p_limite: lim }), perfil.id);
+      const processamento = somar(anterior, await processar(admin, chamar, perfil.id));
       return json({ consultas, processamento });
     }
 
@@ -122,6 +131,8 @@ Deno.serve(async (req) => {
   } catch (e) {
     if (e instanceof ErroUsuario) return json({ error: e.message }, 400);
     return falha(acao || "requisição", e);
+  } finally {
+    encerrarConexoes();
   }
 });
 
@@ -129,7 +140,7 @@ Deno.serve(async (req) => {
 // Consulta o Ambiente Nacional para todas as empresas com certificado (ou só uma) e grava os documentos.
 type ResultadoConsulta = { cnpj: string; tipo: Tipo; novos: number; status: string; mensagem: string; erro: boolean; adiado?: boolean };
 
-async function buscarTudo(admin: SupabaseClient, soCnpj: string | null, manual: boolean): Promise<ResultadoConsulta[]> {
+async function buscarTudo(admin: SupabaseClient, soCnpj: string | null, _manual: boolean): Promise<ResultadoConsulta[]> {
   const inicio = Date.now();
   let q = admin.from("dfe_certificados").select("cnpj, uf, tipos, validade").eq("ativo", true);
   if (soCnpj) q = q.eq("cnpj", soCnpj);
@@ -138,6 +149,7 @@ async function buscarTudo(admin: SupabaseClient, soCnpj: string | null, manual: 
   if (!certs?.length) throw new ErroUsuario(soCnpj ? "Esta empresa não tem certificado cadastrado." : "Nenhuma empresa tem certificado cadastrado para a importação.");
 
   const resultados: ResultadoConsulta[] = [];
+  const orcamento = { documentos: 0 };
   for (const c of certs) {
     const { data: cr, error: crErr } = await admin.rpc("dfe_ler_credencial", { p_cnpj: c.cnpj }).single();
     // deno-lint-ignore no-explicit-any
@@ -156,11 +168,11 @@ async function buscarTudo(admin: SupabaseClient, soCnpj: string | null, manual: 
         await gravarControle(admin, c.cnpj, tipo, { ultimo_status: "certificado", ultima_mensagem: erroCred, ultima_consulta: new Date().toISOString() });
         continue;
       }
-      if (Date.now() - inicio > TEMPO_MAXIMO_MS) {
-        resultados.push({ cnpj: c.cnpj, tipo, novos: 0, status: "tempo", mensagem: "Fica para a próxima execução (tempo esgotado).", erro: false, adiado: true });
+      if (Date.now() - inicio > TEMPO_MAXIMO_MS || orcamento.documentos >= DOCUMENTOS_POR_EXECUCAO) {
+        resultados.push({ cnpj: c.cnpj, tipo, novos: 0, status: "limite", mensagem: "Fica para a próxima execução (limite de documentos por execução).", erro: false, adiado: true });
         continue;
       }
-      resultados.push(await consultarEmpresa(admin, cred, c.cnpj, credBanco.uf ?? c.uf ?? "15", tipo, inicio, manual));
+      resultados.push(await consultarEmpresa(admin, cred, c.cnpj, credBanco.uf ?? c.uf ?? "15", tipo, inicio, orcamento));
     }
   }
   return resultados;
@@ -171,7 +183,7 @@ async function gravarControle(admin: SupabaseClient, cnpj: string, tipo: Tipo, c
   if (error) console.error("dfe_controle", error);
 }
 
-async function consultarEmpresa(admin: SupabaseClient, cred: Credencial, cnpj: string, uf: string, tipo: Tipo, inicio: number, _manual: boolean): Promise<ResultadoConsulta> {
+async function consultarEmpresa(admin: SupabaseClient, cred: Credencial, cnpj: string, uf: string, tipo: Tipo, inicio: number, orcamento: { documentos: number }): Promise<ResultadoConsulta> {
   const { data: ctl } = await admin.from("dfe_controle").select("*").eq("cnpj", cnpj).eq("tipo", tipo).maybeSingle();
   // A SEFAZ bloqueia (erro 656) quem consulta de novo antes de 1 hora depois de chegar ao fim — vale também para o botão.
   if (ctl?.proxima_consulta && new Date(ctl.proxima_consulta).getTime() > Date.now()) {
@@ -185,13 +197,14 @@ async function consultarEmpresa(admin: SupabaseClient, cred: Credencial, cnpj: s
     for (let i = 0; i < LOTES_POR_CONSULTA; i++) {
       lote = tipo === "nfse" ? await consultarAdn(cred, cnpj, ult) : await consultarSefaz(tipo, cred, uf, cnpj, ult);
       novos += await gravarDocumentos(admin, tipo, cnpj, lote);
+      orcamento.documentos += lote.docs.length;
       ult = lote.ultNsu;
       await gravarControle(admin, cnpj, tipo, {
         ult_nsu: ult, max_nsu: lote.maxNsu, ultima_consulta: new Date().toISOString(),
         ultimo_status: lote.status, ultima_mensagem: lote.mensagem,
         proxima_consulta: lote.fim ? new Date(Date.now() + lote.esperarMinutos * 60_000).toISOString() : null,
       });
-      if (lote.fim || Date.now() - inicio > TEMPO_MAXIMO_MS) break;
+      if (lote.fim || Date.now() - inicio > TEMPO_MAXIMO_MS || orcamento.documentos >= DOCUMENTOS_POR_EXECUCAO) break;
     }
   } catch (e) {
     const mensagem = "Falha na conexão: " + msgErro(e);
@@ -256,6 +269,13 @@ async function processar(
     if (!data.restantes || data.importados + data.vinculados + data.ignorados + data.erros === 0) break;
   }
   return total;
+}
+
+function somar(a: Resumo, b: Resumo): Resumo {
+  return {
+    importados: a.importados + b.importados, vinculados: a.vinculados + b.vinculados, ignorados: a.ignorados + b.ignorados,
+    erros: a.erros + b.erros, restantes: b.restantes, anexados: a.anexados + b.anexados,
+  };
 }
 
 async function anexarXmls(admin: SupabaseClient, itens: { notaId: number; docId: number; categoria: string }[], usuarioId: string | null): Promise<number> {
