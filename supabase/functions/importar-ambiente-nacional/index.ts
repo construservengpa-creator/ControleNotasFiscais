@@ -206,7 +206,7 @@ async function consultarEmpresa(admin: SupabaseClient, cred: Credencial, cnpj: s
     }
     for (let i = 0; i < LOTES_POR_CONSULTA; i++) {
       lote = tipo === "nfse" ? await consultarAdn(cred, cnpj, ult) : await consultarSefaz(tipo, cred, uf, cnpj, ult);
-      novos += await gravarDocumentos(admin, tipo, cnpj, lote);
+      novos += await gravarDocumentos(admin, tipo, cnpj, lote, dataInicio);
       orcamento.documentos += lote.docs.length;
       ult = lote.ultNsu;
       await gravarControle(admin, cnpj, tipo, {
@@ -228,9 +228,10 @@ async function consultarEmpresa(admin: SupabaseClient, cred: Credencial, cnpj: s
   return { cnpj, tipo, novos, status: lote?.status ?? "", mensagem: lote?.mensagem ?? "", erro: !!lote?.erro };
 }
 
-async function gravarDocumentos(admin: SupabaseClient, tipo: Tipo, cnpj: string, lote: Lote): Promise<number> {
+// Documentos emitidos antes da data de início não são guardados (eventos, sem data de emissão, sempre são).
+async function gravarDocumentos(admin: SupabaseClient, tipo: Tipo, cnpj: string, lote: Lote, dataInicio: string | null): Promise<number> {
   if (!lote.docs.length) return 0;
-  const linhas = lote.docs.map((d) => {
+  const todas = lote.docs.map((d) => {
     let info: Documento;
     try {
       info = tipo === "nfe" ? interpretarNFe(d.schema, d.xml)
@@ -250,6 +251,8 @@ async function gravarDocumentos(admin: SupabaseClient, tipo: Tipo, cnpj: string,
       mensagem: info.categoria === "outro" ? "Tipo de documento não tratado (" + d.schema + ")." : null,
     };
   });
+  const linhas = dataInicio ? todas.filter((l) => !l.data_emissao || l.data_emissao >= dataInicio) : todas;
+  if (!linhas.length) return 0;
   const { data, error } = await admin.from("dfe_documentos")
     .upsert(linhas, { onConflict: "tipo,cnpj_interessado,nsu", ignoreDuplicates: true }).select("id");
   if (error) throw error;
