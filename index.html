@@ -1736,7 +1736,7 @@ input[type=checkbox]:focus-visible{outline:2px solid #22A35A;outline-offset:2px}
         </div>
         <div class="panel" id="ambienteNacionalPanel">
           <h2>Ambiente Nacional — NF-e, CT-e e NFS-e</h2>
-          <p class="desc">Busca direto na Receita, com o certificado digital A1 de cada empresa: as <b>NF-e</b> e os <b>CT-e</b> pela Distribuição de Documentos Fiscais da SEFAZ (Ambiente Nacional) e as <b>NFS-e</b> pelo Ambiente de Dados Nacional (nfse.gov.br). Notas em que a empresa é destinatária/tomadora viram cards em "Importadas SIENGE" (marcadas <span class="badge tag-nacional">NACIONAL</span>) — ou completam a nota que já existe. Cada CT-e cujo tomador é empresa do grupo vai para o frete das notas fiscais que ele transporta, com o XML já anexado; sem nota correspondente, vira card próprio. Cancelamentos e cartas de correção entram como comentário no card. Documentos emitidos antes da data de início ficam registrados, mas não viram card. A SEFAZ só libera nova consulta de uma empresa 1 hora depois de entregar tudo o que havia.</p>
+          <p class="desc">Busca direto na Receita, com o certificado digital A1 de cada empresa: as <b>NF-e</b> e os <b>CT-e</b> pela Distribuição de Documentos Fiscais da SEFAZ (Ambiente Nacional) e as <b>NFS-e</b> pelo Ambiente de Dados Nacional (nfse.gov.br). Notas em que a empresa é destinatária/tomadora viram cards em "Importadas SIENGE" (marcadas <span class="badge tag-nacional">NACIONAL</span>) — ou completam a nota que já existe. Cada CT-e cujo tomador é empresa do grupo vai para o frete das notas fiscais que ele transporta, com o XML já anexado; sem nota correspondente, vira card próprio. Cancelamentos e cartas de correção entram como comentário no card. Documentos emitidos antes da data de início não são guardados nem viram card. A SEFAZ só libera nova consulta de uma empresa 1 hora depois de entregar tudo o que havia.</p>
           <div id="dfeConfig"></div>
           <div class="filters-row" style="margin-top:12px;">
             <button class="btn" id="dfeBuscarBtn" type="button">Buscar agora</button>
@@ -5305,13 +5305,15 @@ const DFE_SITUACAO = {
   ignorado: '— Ignorado', erro: '⚠️ Erro',
 };
 const DFE_UFS = { '11': 'RO', '12': 'AC', '13': 'AM', '14': 'RR', '15': 'PA', '16': 'AP', '17': 'TO', '21': 'MA', '22': 'PI', '23': 'CE', '24': 'RN', '25': 'PB', '26': 'PE', '27': 'AL', '28': 'SE', '29': 'BA', '31': 'MG', '32': 'ES', '33': 'RJ', '35': 'SP', '41': 'PR', '42': 'SC', '43': 'RS', '50': 'MS', '51': 'MT', '52': 'GO', '53': 'DF' };
-let DFE_FILTRO = 'todos';
+let DFE_FILTRO = 'todos';       // situação
+let DFE_FILTRO_TIPO = 'todos';  // nfe | cte | nfse
+let DFE_LIMITE = 200;
 
 function setupAmbienteNacional() {
   const buscar = document.getElementById('dfeBuscarBtn');
   if (!buscar) return;
   buscar.addEventListener('click', () => buscarAmbienteNacional(null));
-  document.getElementById('dfeAtualizarBtn').addEventListener('click', loadAmbienteNacional);
+  document.getElementById('dfeAtualizarBtn').addEventListener('click', () => loadAmbienteNacional());
 }
 
 // Chama a Edge Function e devolve o JSON (ou lança o erro com a mensagem dela).
@@ -5328,14 +5330,29 @@ async function chamarAmbienteNacional(corpo) {
 async function loadAmbienteNacional() {
   const box = document.getElementById('dfeEmpresas');
   if (!box) return;
-  const { data, error } = await supabaseClient.rpc('rpc_dfe_painel');
+  const { data, error } = await rpcDfePainel();
   if (error) {
     box.innerHTML = `<div class="dest-aviso dest-erro">Não foi possível carregar o painel do Ambiente Nacional: ${escapeHtml(error.message)}. Confira se o SQL 20261202_importar_ambiente_nacional.sql já foi aplicado.</div>`;
     return;
   }
   renderDfeConfig(data.config || {});
   renderDfeEmpresas(data.empresas || []);
-  renderDfeDocumentos(data.documentos || [], data.resumo || {});
+  renderDfeDocumentos(data);
+}
+
+// Filtros e quantidade são aplicados no banco (rpc_dfe_painel), não só nos documentos já carregados.
+function rpcDfePainel() {
+  return supabaseClient.rpc('rpc_dfe_painel', {
+    p_tipo: DFE_FILTRO_TIPO === 'todos' ? null : DFE_FILTRO_TIPO,
+    p_situacao: DFE_FILTRO === 'todos' ? null : DFE_FILTRO,
+    p_limite: DFE_LIMITE,
+  });
+}
+
+async function recarregarDfeDocumentos() {
+  const { data, error } = await rpcDfePainel();
+  if (error) { toast('Não foi possível carregar os documentos: ' + error.message, 'error'); return; }
+  renderDfeDocumentos(data);
 }
 
 function renderDfeConfig(cfg) {
@@ -5412,15 +5429,25 @@ function renderDfeEmpresas(empresas) {
   }));
 }
 
-function renderDfeDocumentos(docs, resumo) {
+function renderDfeDocumentos(painel) {
   const box = document.getElementById('dfeDocumentos');
+  const docs = painel.documentos || [];
+  const resumo = painel.resumo || {};
+  const porTipo = painel.tipos || {};
+  const total = Number(painel.total ?? docs.length);
   const filtros = ['todos', 'importado', 'vinculado', 'ignorado', 'erro', 'pendente'];
-  const lista = DFE_FILTRO === 'todos' ? docs : docs.filter((d) => d.situacao === DFE_FILTRO);
+  const tipos = ['todos', 'nfe', 'cte', 'nfse'];
+  const lista = docs;
   const podeReprocessar = CURRENT_USER.role === 'admin' || CURRENT_USER.role === 'supervisor';
   box.innerHTML = `
-    <div class="modal-section-title" style="margin-top:18px;">Documentos recebidos (últimos ${docs.length})</div>
+    <div class="modal-section-title" style="margin-top:18px;">Documentos recebidos — ${docs.length < total ? `mostrando os ${docs.length} mais recentes de ${total}` : `${total}`}</div>
     <div class="filters-row">
-      ${filtros.map((f) => `<button class="btn ${DFE_FILTRO === f ? '' : 'secondary'} small dfe-filtro" data-f="${f}" type="button">${f === 'todos' ? 'Todos' : DFE_SITUACAO[f]}${f !== 'todos' && resumo[f] ? ' (' + resumo[f] + ')' : ''}</button>`).join('')}
+      <span class="legend-note">Tipo:</span>
+      ${tipos.map((t) => `<button class="btn ${DFE_FILTRO_TIPO === t ? '' : 'secondary'} small dfe-filtro-tipo" data-t="${t}" type="button">${t === 'todos' ? 'Todos' : DFE_TIPOS[t]}${t !== 'todos' && porTipo[t] ? ' (' + porTipo[t] + ')' : ''}</button>`).join('')}
+    </div>
+    <div class="filters-row">
+      <span class="legend-note">Situação:</span>
+      ${filtros.map((f) => `<button class="btn ${DFE_FILTRO === f ? '' : 'secondary'} small dfe-filtro" data-f="${f}" type="button">${f === 'todos' ? 'Todas' : DFE_SITUACAO[f]}${f !== 'todos' && resumo[f] ? ' (' + resumo[f] + ')' : ''}</button>`).join('')}
       ${podeReprocessar && (DFE_FILTRO === 'erro' || DFE_FILTRO === 'ignorado') && lista.length ? '<button class="btn secondary small" id="dfeReprocessar" type="button">Processar de novo os listados</button>' : ''}
     </div>
     ${lista.length ? `<div style="max-height:460px;overflow:auto;"><table class="data-table">
@@ -5434,8 +5461,12 @@ function renderDfeDocumentos(docs, resumo) {
         <td>${d.dataEmissao ? fmtDate(d.dataEmissao) : '—'}</td>
         <td>${DFE_SITUACAO[d.situacao] || d.situacao}${d.notaId ? ` <a href="#" class="dfe-abrir" data-id="${d.notaId}">abrir card</a>` : ''}${d.mensagem ? '<div class="legend-note">' + escapeHtml(d.mensagem) + '</div>' : ''}</td>
       </tr>`).join('')}</tbody>
-    </table></div>` : '<p class="legend-note">Nenhum documento.</p>'}`;
-  box.querySelectorAll('.dfe-filtro').forEach((b) => b.addEventListener('click', () => { DFE_FILTRO = b.dataset.f; renderDfeDocumentos(docs, resumo); }));
+    </table></div>
+    ${docs.length < total && DFE_LIMITE < 2000 ? '<div class="filters-row"><button class="btn secondary small" id="dfeMais" type="button">Mostrar mais</button></div>' : ''}` : '<p class="legend-note">Nenhum documento.</p>'}`;
+  box.querySelectorAll('.dfe-filtro').forEach((b) => b.addEventListener('click', () => { DFE_FILTRO = b.dataset.f; recarregarDfeDocumentos(); }));
+  box.querySelectorAll('.dfe-filtro-tipo').forEach((b) => b.addEventListener('click', () => { DFE_FILTRO_TIPO = b.dataset.t; recarregarDfeDocumentos(); }));
+  const mais = document.getElementById('dfeMais');
+  if (mais) mais.addEventListener('click', () => { DFE_LIMITE = Math.min(DFE_LIMITE + 300, 2000); recarregarDfeDocumentos(); });
   box.querySelectorAll('.dfe-abrir').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); openDetalheModal(Number(a.dataset.id)); }));
   const rep = document.getElementById('dfeReprocessar');
   if (rep) rep.addEventListener('click', async () => {
