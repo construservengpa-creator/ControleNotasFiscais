@@ -4,7 +4,7 @@
 //   NFS-e: ADN (Ambiente de Dados Nacional, nfse.gov.br) — REST, /contribuintes/DFe/{NSU}, lotes de até 50
 import type { Credencial } from "./certificado.ts";
 import { achar, descompactarBase64, lerXml } from "./leitura.ts";
-import { requisicaoHttps } from "./tls.ts";
+import { ClienteHttps } from "./tls.ts";
 
 export const URLS = {
   nfe: "https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx",
@@ -52,14 +52,36 @@ type Init = { method: string; headers: Record<string, string>; body?: string };
 type Resposta = { status: number; texto: string };
 
 // SEFAZ (NF-e e CT-e): cliente TLS próprio (tls.ts). O TLS do runtime não serve: a NF-e pede o
-// certificado por renegociação e a CT-e não aceita as cifras GCM.
+// certificado por renegociação e a CT-e não aceita as cifras GCM. A conexão é reaproveitada entre os lotes
+// da mesma execução (o aperto de mão com renegociação custa CPU, que a Edge Function tem pouca).
+const clientesSefaz = new Map<string, ClienteHttps>();
+
 async function requisicaoSefaz(url: string, init: Init, cred: Credencial): Promise<Resposta> {
+  const chave = new URL(url).host + "|" + cred.certPem.slice(-120);
+  let cliente = clientesSefaz.get(chave);
+  if (!cliente) {
+    cliente = new ClienteHttps({ certPem: cred.certPem, keyPem: cred.keyPem, autoridades: AUTORIDADES_SEFAZ, tempoMs: 60_000 });
+    clientesSefaz.set(chave, cliente);
+  }
   try {
-    const r = await requisicaoHttps(url, init, { certPem: cred.certPem, keyPem: cred.keyPem, autoridades: AUTORIDADES_SEFAZ, tempoMs: 60_000 });
+    const r = await cliente.requisicao(url, init);
     return { status: r.status, texto: r.texto };
   } catch (e) {
     throw new Error(`Falha na conexão com ${new URL(url).host}: ${(e as Error)?.message ?? e}`);
   }
+}
+
+// Execuções em andamento nesta instância (o botão e o agendamento podem rodar juntos): as conexões com a
+// SEFAZ só são fechadas quando a última termina.
+let execucoes = 0;
+export function iniciarExecucao() {
+  execucoes++;
+}
+export function encerrarConexoes() {
+  execucoes = Math.max(0, execucoes - 1);
+  if (execucoes > 0) return;
+  for (const c of clientesSefaz.values()) c.fechar();
+  clientesSefaz.clear();
 }
 
 // ADN (NFS-e): TLS do runtime (Deno.createHttpClient), só HTTP/1.1.
