@@ -4051,6 +4051,7 @@ function renderCard(nota, coluna) {
   if (nota.origem === 'estoque') badgesHtml += `<span class="badge tag-estoque">ESTOQUE</span>`;
   if (nota.origem === 'nacional') badgesHtml += `<span class="badge tag-nacional" title="Importada do Ambiente Nacional (SEFAZ / nfse.gov.br)">NACIONAL</span>`;
   if (ehChaveCte(nota.chaveAcesso)) badgesHtml += `<span class="badge tag-frete">CT-e</span>`;
+  if (ehChaveNfse(nota.chaveAcesso)) badgesHtml += `<span class="badge tag-frete" title="Nota fiscal de serviço eletrônica">NFS-e</span>`;
   if (nota.freteLancamentoPendente) badgesHtml += `<span class="badge prioridade-alta">🚚 Frete pendente</span>`;
   if (nota.frete === 'sim') badgesHtml += `<span class="badge tag-frete">Frete: Sim</span>`;
   if (isVencida(nota)) badgesHtml += `<span class="badge prioridade-alta">Vencida</span>`;
@@ -4879,10 +4880,18 @@ function ehChaveCte(chave) {
   return d.length === 44 && d.slice(20, 22) === '57';
 }
 
-// Rótulo do documento do card: card só de CT-e (chave modelo 57) aparece como "CT-e <número>"; os demais, "NF <número>".
+// Chave de acesso de NFS-e (padrão nacional): 50 dígitos — a da NF-e e a do
+// CT-e têm 44.
+function ehChaveNfse(chave) {
+  return soDigitos(chave).length === 50;
+}
+
+// Rótulo do documento do card: CT-e (chave modelo 57) aparece como "CT-e <número>",
+// nota de serviço (chave de NFS-e) como "NFS-e <número>"; as demais, "NF <número>".
 function rotuloDocumento(nota) {
   if (!nota) return 'NF';
-  return (ehChaveCte(nota.chaveAcesso) ? 'CT-e ' : 'NF ') + (nota.numero ?? '');
+  const tipo = ehChaveCte(nota.chaveAcesso) ? 'CT-e ' : (ehChaveNfse(nota.chaveAcesso) ? 'NFS-e ' : 'NF ');
+  return tipo + (nota.numero ?? '');
 }
 
 // Card ligado a um CT-e (o card do próprio CT-e ou a nota que recebeu um CT-e)
