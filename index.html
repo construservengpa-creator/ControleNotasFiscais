@@ -5396,7 +5396,7 @@ function renderDfeEmpresas(empresas) {
   const box = document.getElementById('dfeEmpresas');
   box.innerHTML = `
     <div style="overflow:auto;margin-top:8px;"><table class="data-table">
-      <thead><tr><th>Empresa</th><th>Certificado A1</th>${Object.values(DFE_TIPOS).map((t) => `<th>${t}</th>`).join('')}<th></th></tr></thead>
+      <thead><tr><th>Empresa</th>${isAdmin ? '<th>Certificado A1</th>' : ''}${Object.values(DFE_TIPOS).map((t) => `<th>${t}</th>`).join('')}<th></th></tr></thead>
       <tbody>${empresas.map((e, i) => {
         const c = e.certificado;
         const vencendo = c && c.validade && (new Date(c.validade) - new Date()) < 30 * 86400000;
@@ -5406,7 +5406,7 @@ function renderDfeEmpresas(empresas) {
         const tipos = (c && c.tipos) || [];
         return `<tr>
           <td>${escapeHtml(e.razaoSocial)}<div class="legend-note">${formatarCnpj(e.cnpj)}</div></td>
-          <td>${certHtml}</td>
+          ${isAdmin ? `<td>${certHtml}</td>` : ''}
           ${Object.keys(DFE_TIPOS).map((t) => `<td>${c && tipos.includes(t) ? dfeSituacaoConsulta((e.controle || {})[t]) : '<span class="legend-note">—</span>'}</td>`).join('')}
           <td style="white-space:nowrap;">
             ${c ? `<button class="btn secondary small dfe-buscar-uma" data-idx="${i}" type="button">Buscar</button>` : ''}
