@@ -207,3 +207,48 @@ export async function consultarAdn(cred: Credencial, cnpj: string, ultNsu: numbe
   const fim = (corpo.LoteDFe ?? []).length < 50;
   return { status, mensagem: docs.length + " documento(s).", ultNsu: maior, maxNsu: null, docs, fim, esperarMinutos: fim ? 15 : 0, erro: false };
 }
+
+// ------------------------------------------------------------------------------------- NFS-e: pular o histórico
+// O ADN só entrega por NSU, desde o primeiro documento da empresa (anos de notas). Para começar perto da data de
+// início, procura o NSU a partir do qual os documentos são dessa data em diante: avança em saltos que dobram até
+// passar da data (ou do fim) e depois faz busca binária. Cada sondagem lê só a data do primeiro documento do lote.
+type Sonda = { vazio: boolean; data: string | null };
+
+async function sondarAdn(cred: Credencial, cnpj: string, nsu: number): Promise<Sonda> {
+  const r = await requisicaoAdn(`${URLS.nfse}/${nsu}?cnpjConsulta=${cnpj}&lote=true`, { method: "GET", headers: { Accept: "application/json" } }, cred);
+  // deno-lint-ignore no-explicit-any
+  let corpo: any = null;
+  try { corpo = r.texto ? JSON.parse(r.texto) : null; } catch (_e) { corpo = null; }
+  const itens = corpo?.LoteDFe ?? [];
+  if (r.status === 404 || corpo?.StatusProcessamento === "NENHUM_DOCUMENTO_LOCALIZADO" || (r.status < 400 && corpo && !itens.length)) return { vazio: true, data: null };
+  if (r.status >= 400 || !corpo) throw new Error("Falha ao sondar o ADN (HTTP " + r.status + ").");
+  const d = itens[0];
+  let data = /^\d{4}-\d{2}-\d{2}/.test(String(d.DataHoraGeracao ?? "")) ? String(d.DataHoraGeracao).slice(0, 10) : null;
+  if (!data && d.ArquivoXml) {
+    const xml = await descompactarBase64(String(d.ArquivoXml));
+    data = (xml.match(/<(?:\w+:)?(?:dhProc|dhEvento|dhEmi)>(\d{4}-\d{2}-\d{2})/) ?? [])[1] ?? null;
+  }
+  return { vazio: false, data };
+}
+
+// NSU de onde continuar a leitura (antes da data de início, sem perder nada dela), ou null se não há o que pular.
+export async function inicioAdn(cred: Credencial, cnpj: string, ultNsu: number, dataInicio: string): Promise<number | null> {
+  const antes = (s: Sonda) => !s.vazio && !!s.data && s.data < dataInicio;
+  if (!antes(await sondarAdn(cred, cnpj, ultNsu))) return null;
+  let lo = ultNsu;          // documentos de lo: anteriores à data de início
+  let hi: number | null = null;  // documentos de hi: da data de início em diante, ou fim
+  let passo = 1000;
+  let sondas = 1;
+  while (hi === null && sondas < 25) {
+    const n = lo + passo;
+    sondas++;
+    if (antes(await sondarAdn(cred, cnpj, n))) { lo = n; passo *= 2; } else hi = n;
+  }
+  if (hi === null) return lo > ultNsu ? lo : null;
+  while (hi - lo > 50 && sondas < 50) {
+    const meio = Math.floor((lo + hi) / 2);
+    sondas++;
+    if (antes(await sondarAdn(cred, cnpj, meio))) lo = meio; else hi = meio;
+  }
+  return lo > ultNsu ? lo : null;
+}
