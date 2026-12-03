@@ -5958,15 +5958,16 @@ const DA_CSS = `
     table.itens tr{page-break-inside:avoid}
   }`;
 
-function daPagina(titulo, corpo, { urlXml, nomeArquivo } = {}) {
+function daPagina(titulo, corpo, { urlXml, nomeArquivo, css = '', scripts = '' } = {}) {
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${daEsc(titulo)}</title><style>${DA_CSS}</style></head><body>
+<title>${daEsc(titulo)}</title><style>${DA_CSS}${css}</style></head><body>
 <div class="barra-topo">
   <button type="button" onclick="window.print()">🖨️ Imprimir / Salvar PDF</button>
   ${urlXml ? `<a class="sec2" href="${daEsc(urlXml)}" target="_blank" rel="noopener">Ver XML original</a>` : ''}
   <span class="info">${daEsc(nomeArquivo || '')} · Representação gerada a partir do XML anexado</span>
 </div>
 ${corpo}
+${scripts}
 </body></html>`;
 }
 
@@ -6245,65 +6246,231 @@ function daMontarDacte(doc, extra) {
   return daPagina(`DACTE ${daTxt(ide, 'nCT')} - ${daTxt(emit, 'xNome')}`, corpo, extra);
 }
 
-// NFS-e nacional: os grupos IBSCBS (da DPS e da NFS-e) ainda variam entre
-// versões do leiaute, então aqui só aparecem os campos que o XML trouxer.
+// ---------------------------------------------------------------------------
+// DANFSe no padrão do Sistema Nacional NFS-e (DANFSe v1.0): seções Emitente/
+// Prestador, Tomador, Intermediário, Serviço Prestado, Tributação Municipal,
+// Tributação Federal, Valor Total, Totais Aproximados e Informações
+// Complementares, com QR Code para a consulta pública da NFS-e.
+// ---------------------------------------------------------------------------
+const DA_UF_IBGE = { 11: 'RO', 12: 'AC', 13: 'AM', 14: 'RR', 15: 'PA', 16: 'AP', 17: 'TO', 21: 'MA', 22: 'PI', 23: 'CE', 24: 'RN', 25: 'PB', 26: 'PE', 27: 'AL', 28: 'SE', 29: 'BA', 31: 'MG', 32: 'ES', 33: 'RJ', 35: 'SP', 41: 'PR', 42: 'SC', 43: 'RS', 50: 'MS', 51: 'MT', 52: 'GO', 53: 'DF' };
+const DA_NFSE_TRIB_ISSQN = { 1: 'Operação Tributável', 2: 'Imunidade', 3: 'Exportação de Serviço', 4: 'Não Incidência' };
+const DA_NFSE_RET_ISSQN = { 1: 'Não Retido', 2: 'Retido pelo Tomador', 3: 'Retido pelo Intermediário' };
+const DA_NFSE_SIMPLES = { 1: 'Não Optante', 2: 'Optante - Microempreendedor Individual (MEI)', 3: 'Optante - Microempresa ou Empresa de Pequeno Porte (ME/EPP)' };
+const DA_NFSE_REG_SN = {
+  1: 'Regime de apuração dos tributos federais e municipal pelo SN',
+  2: 'Regime de apuração dos tributos federais pelo SN e o ISSQN pela NFS-e conforme respectiva legislação municipal do tributo',
+  3: 'Regime de apuração dos tributos federais e municipal pela NFS-e conforme respectivas legislações federal e municipal de cada tributo',
+};
+const DA_NFSE_REG_ESP = { 0: 'Nenhum', 1: 'Ato Cooperado (Cooperativa)', 2: 'Estimativa', 3: 'Microempresa Municipal', 4: 'Notário ou Registrador', 5: 'Profissional Autônomo', 6: 'Sociedade de Profissionais', 9: 'Outros' };
+const DA_NFSE_EXIG_SUSP = { 1: 'Exigibilidade suspensa por decisão judicial', 2: 'Exigibilidade suspensa por processo administrativo' };
+const DA_NFSE_IMUNIDADE = { 0: 'Imunidade (tipo não informado)', 1: 'Patrimônio, renda ou serviços uns dos outros', 2: 'Templos de qualquer culto', 3: 'Partidos, entidades sindicais, educação e assistência social', 4: 'Livros, jornais, periódicos e papel', 5: 'Fonogramas e videofonogramas musicais' };
+
+const DA_CSS_NFSE = `
+  .nfse{font-family:Arial,Helvetica,sans-serif;font-size:8px;padding:6mm 7mm}
+  .nfse .topo{display:grid;grid-template-columns:28% 1fr 28%;align-items:center;border-bottom:1.5px solid #000;padding-bottom:4px}
+  .nfse .marca-nfse{font-size:22px;font-weight:800;letter-spacing:-.5px;color:#1a3d7c}
+  .nfse .marca-nfse small{display:block;font-size:7px;font-weight:400;color:#333;letter-spacing:0}
+  .nfse .tit{text-align:center}
+  .nfse .tit b{display:block;font-size:12px}
+  .nfse .tit span{font-size:9px}
+  .nfse .mun{text-align:right;font-size:8.5px;line-height:1.35}
+  .nfse .mun b{font-size:9.5px}
+  .nfse .bloco{border-bottom:1px solid #000;padding:3px 0 4px}
+  .nfse .bloco h3{margin:0 0 2px;font-size:8px;font-weight:700;text-transform:uppercase}
+  .nfse .g{display:grid;grid-template-columns:repeat(4,1fr);column-gap:8px;row-gap:3px}
+  .nfse .g .s2{grid-column:span 2}.nfse .g .s3{grid-column:span 3}.nfse .g .s4{grid-column:span 4}
+  .nfse .f b{display:block;font-size:7.2px;font-weight:700}
+  .nfse .f span{display:block;font-size:8px;word-break:break-word;white-space:pre-wrap;min-height:10px}
+  .nfse .cab-chave{display:grid;grid-template-columns:1fr 92px;gap:8px;align-items:center}
+  .nfse .qr{width:92px;text-align:center;font-size:6.5px;line-height:1.2}
+  .nfse .qr svg{display:block;width:84px;height:84px;margin:0 auto 2px}
+  .nfse .titulo-sec{display:flex;gap:8px;align-items:baseline}
+  .nfse .titulo-sec h3{margin:0}
+  .nfse .titulo-sec em{font-style:normal;font-size:7.5px}
+  .nfse .nao-ident{font-size:8px;text-align:center;padding:2px 0}
+  .nfse .rodape{border:0}`;
+
+function daNfseCampo(rotulo, valor, span = 1) {
+  const v = valor === undefined || valor === null || String(valor).trim() === '' ? '-' : valor;
+  return `<div class="f${span > 1 ? ` s${span}` : ''}"><b>${daEsc(rotulo)}</b><span>${daEsc(v)}</span></div>`;
+}
+const daNfseBloco = (titulo, campos, extra = '') => `<div class="bloco"><h3>${daEsc(titulo)}</h3>${extra}<div class="g">${campos.join('')}</div></div>`;
+const daNfseMoeda = (v) => (v === '' || v == null ? '' : `R$ ${daNum(v)}`);
+
+// Município a partir do código IBGE, usando os nomes que o próprio XML traz
+// (local de emissão, de prestação e de incidência). Sem nome, mostra o código.
+function daNfseMunicipio(cMun, nomes, ufTexto) {
+  if (!cMun) return '';
+  const uf = ufTexto || DA_UF_IBGE[String(cMun).slice(0, 2)] || '';
+  const nome = nomes[cMun];
+  return nome ? `${nome}${uf ? ` - ${uf}` : ''}` : `Cód. IBGE ${cMun}${uf ? ` - ${uf}` : ''}`;
+}
+
+function daNfseParte(g, nomes) {
+  const end = daFilho(g, 'end') || daFilho(g, 'enderNac');
+  const endNac = daFilho(end, 'endNac') || end;
+  const endExt = daFilho(end, 'endExt');
+  const municipio = endExt ? `${daTxt(endExt, 'xCidade')} - ${daTxt(endExt, 'cPais')}` : daNfseMunicipio(daTxt(endNac, 'cMun'), nomes, daTxt(endNac, 'UF'));
+  return {
+    doc: daDocDe(g) || daTxt(g, 'NIF'), im: daTxt(g, 'IM'), fone: daFone(daTxt(g, 'fone')),
+    nome: daTxt(g, 'xNome'), email: daTxt(g, 'email').toLowerCase(),
+    endereco: [daEndereco(end), daTxt(end, 'xBairro')].filter(Boolean).join(', '),
+    municipio, cep: daCep(daTxt(endNac, 'CEP') || daTxt(endExt, 'cEndPost')),
+  };
+}
+
+function daNfseBlocoParte(titulo, p, extras = []) {
+  return daNfseBloco(titulo, [
+    daNfseCampo('CNPJ / CPF / NIF', p.doc), daNfseCampo('Inscrição Municipal', p.im), daNfseCampo('Telefone', p.fone, 2),
+    daNfseCampo('Nome / Nome Empresarial', p.nome, 2), daNfseCampo('E-mail', p.email, 2),
+    daNfseCampo('Endereço', p.endereco, 2), daNfseCampo('Município', p.municipio), daNfseCampo('CEP', p.cep),
+    ...extras,
+  ]);
+}
+
+// NFS-e: os grupos IBSCBS ainda variam entre versões do leiaute, então aqui
+// só aparecem os campos que o XML trouxer.
 function daNfseIbsCbs(inf) {
   const grupos = daTodos(inf, 'IBSCBS');
   if (!grupos.length) return '';
-  const rotulos = [['CST', 'CST IBS/CBS', false], ['cClassTrib', 'cClassTrib', false], ['vBC', 'Base de cálc. IBS/CBS', true],
-    ['pIBSUF', 'Alíq. IBS UF (%)', true], ['vIBSUF', 'Valor IBS UF', true], ['pIBSMun', 'Alíq. IBS Mun. (%)', true],
-    ['vIBSMun', 'Valor IBS Mun.', true], ['vIBSTot', 'Valor total IBS', true], ['pCBS', 'Alíq. CBS (%)', true],
-    ['vCBS', 'Valor CBS', true], ['vTotNF', 'V. total NF c/ IBS/CBS', true]];
+  const rotulos = [['CST', 'CST IBS/CBS', false], ['cClassTrib', 'Classificação Tributária', false], ['vBC', 'Base de Cálculo IBS/CBS', true],
+    ['pIBSUF', 'Alíquota IBS UF', 'pct'], ['vIBSUF', 'Valor IBS UF', true], ['pIBSMun', 'Alíquota IBS Municipal', 'pct'],
+    ['vIBSMun', 'Valor IBS Municipal', true], ['vIBSTot', 'Valor Total IBS', true], ['pCBS', 'Alíquota CBS', 'pct'],
+    ['vCBS', 'Valor CBS', true], ['vTotNF', 'Valor Total NF com IBS/CBS', true]];
   const campos = [];
-  for (const [tag, rotulo, numero] of rotulos) {
+  for (const [tag, rotulo, tipo] of rotulos) {
     const v = grupos.map((g) => daTxt(g, tag)).find(Boolean);
-    if (v) campos.push(daC(rotulo, numero ? daNum(v) : v, { dir: numero }));
+    if (v) campos.push(daNfseCampo(rotulo, tipo === 'pct' ? `${daNum(v)}%` : (tipo ? daNfseMoeda(v) : v)));
   }
-  return campos.length ? `${daSecao('IBS / CBS (reforma tributária)')}${daLinha(...campos)}` : '';
+  return campos.length ? daNfseBloco('IBS / CBS', campos) : '';
 }
 
-// NFS-e do padrão nacional (infNFSe + DPS).
 function daMontarDanfse(doc, extra) {
   const inf = daEl(doc, 'infNFSe');
   const dps = daEl(inf, 'infDPS');
   const emit = daFilho(inf, 'emit'); const prest = daFilho(dps, 'prest');
-  const toma = daFilho(dps, 'toma'); const serv = daFilho(dps, 'serv');
+  const toma = daFilho(dps, 'toma'); const interm = daFilho(dps, 'interm');
+  const serv = daFilho(dps, 'serv'); const cServ = daFilho(serv, 'cServ');
   const valoresNf = daFilho(inf, 'valores'); const valoresDps = daFilho(dps, 'valores');
+  const trib = daFilho(valoresDps, 'trib');
+  const tribMun = daFilho(trib, 'tribMun'); const tribFed = daFilho(trib, 'tribFed');
+  const piscofins = daFilho(tribFed, 'piscofins'); const totTrib = daFilho(trib, 'totTrib');
+  const regTrib = daFilho(prest, 'regTrib');
   const chave = (inf.getAttribute('Id') || '').replace(/\D/g, '');
-  const enderEmit = daFilho(emit, 'enderNac') || daEl(emit, 'end');
-  const endToma = daEl(toma, 'end');
-  const tribMun = daEl(valoresDps, 'tribMun');
-  const corpo = `<div class="folha" style="min-height:auto">
-    <div class="cab">
-      <div class="emit">
-        <div class="nome">${daEsc(daTxt(emit, 'xNome') || daTxt(prest, 'xNome'))}</div>
-        <div class="end">${daEsc(daEndereco(enderEmit))}${enderEmit ? `<br>${daEsc(daTxt(enderEmit, 'xBairro'))} - ${daEsc(daCep(daTxt(enderEmit, 'CEP')))}` : ''}<br>CNPJ/CPF: ${daEsc(daDocDe(emit) || daDocDe(prest))}${daTxt(emit, 'IM') ? ` · IM: ${daEsc(daTxt(emit, 'IM'))}` : ''}</div>
-      </div>
-      <div class="titulo">
-        <div class="t1">DANFSe</div>
-        <div class="t2">Documento Auxiliar da NFS-e</div>
-        <div class="num">Nº ${daEsc(daTxt(inf, 'nNFSe'))}<br>DPS ${daEsc(daTxt(dps, 'nDPS'))} · Série ${daEsc(daTxt(dps, 'serie'))}</div>
-      </div>
-      <div class="chave">
-        ${daLinha(daC('Chave de acesso da NFS-e', daChave(chave), { centro: true }))}
-        ${daLinha(daC('Data/hora da emissão', daDataHora(daTxt(dps, 'dhEmi')), { centro: true }), daC('Competência', daData(daTxt(dps, 'dCompet')), { centro: true }))}
-        ${daLinha(daC('Processamento', daDataHora(daTxt(inf, 'dhProc')), { centro: true }), daC('Município de emissão', daTxt(inf, 'xLocEmi'), { centro: true }))}
-      </div>
+
+  const nomes = {};
+  [['cLocEmi', 'xLocEmi', dps], ['cLocIncid', 'xLocIncid', inf], ['cLocPrestacao', 'xLocPrestacao', serv]].forEach(([c, x, onde]) => {
+    const cod = daTxt(onde, c); const nome = daTxt(inf, x);
+    if (cod && nome) nomes[cod] = nome;
+  });
+
+  // Emitente: dados da NFS-e (emit) completados pelos do prestador da DPS.
+  const pe = daNfseParte(emit, nomes); const pp = daNfseParte(prest, nomes);
+  const emitente = Object.fromEntries(Object.keys(pe).map((k) => [k, pe[k] || pp[k]]));
+  const tomador = toma ? daNfseParte(toma, nomes) : null;
+  const intermediario = interm ? daNfseParte(interm, nomes) : null;
+
+  const tpAmb = daTxt(dps, 'tpAmb');
+  const locPrest = daFilho(serv, 'locPrest');
+  const localPrestacao = daTxt(locPrest, 'cPaisPrestacao') ? `Exterior - ${daTxt(locPrest, 'cPaisPrestacao')}` : (daTxt(inf, 'xLocPrestacao') || daNfseMunicipio(daTxt(locPrest, 'cLocPrestacao'), nomes));
+
+  const tpRet = daTxt(tribMun, 'tpRetISSQN');
+  const vISSQN = daTxt(valoresNf, 'vISSQN');
+  const vRetIRRF = daTxt(tribFed, 'vRetIRRF'); const vRetCP = daTxt(tribFed, 'vRetCP'); const vRetCSLL = daTxt(tribFed, 'vRetCSLL');
+  const somaRetFed = [vRetIRRF, vRetCP, vRetCSLL].reduce((t, v) => t + (Number(v) || 0), 0);
+  const retPisCofins = daTxt(piscofins, 'tpRetPisCofins');
+  const vPis = daTxt(piscofins, 'vPis'); const vCofins = daTxt(piscofins, 'vCofins');
+  const pisCofinsProprio = retPisCofins === '1' ? '' : (vPis || vCofins ? String((Number(vPis) || 0) + (Number(vCofins) || 0)) : '');
+  const bm = daFilho(tribMun, 'BM'); const exig = daFilho(tribMun, 'exigSusp');
+
+  // Totais aproximados: em valor (vTotTrib) ou em percentual (pTotTrib).
+  const vTot = daFilho(totTrib, 'vTotTrib'); const pTot = daFilho(totTrib, 'pTotTrib');
+  const aprox = (v, p) => (daTxt(vTot, v) ? daNfseMoeda(daTxt(vTot, v)) : (daTxt(pTot, p) ? `${daNum(daTxt(pTot, p))}%` : ''));
+  const totSN = daTxt(totTrib, 'pTotTribSN');
+
+  const urlConsulta = chave ? `https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${chave}` : '';
+
+  const corpo = `<div class="folha nfse" style="min-height:auto">
+    ${tpAmb === '2' ? '<div class="marca">NFS-e SEM VALIDADE JURÍDICA</div>' : ''}
+    <div class="topo">
+      <div class="marca-nfse">NFS-e<small>Nota Fiscal de Serviço eletrônica</small></div>
+      <div class="tit"><b>DANFSe v1.0</b><span>Documento Auxiliar da NFS-e</span></div>
+      <div class="mun"><b>${daEsc(daTxt(inf, 'xLocEmi'))}</b><br>${tpAmb === '2' ? 'Ambiente de Homologação' : 'Ambiente de Produção'}</div>
     </div>
-    ${daSecao('Tomador do serviço')}
-    ${daLinha(daC('Nome / Razão social', daTxt(toma, 'xNome'), { flex: 4 }), daC('CNPJ / CPF', daDocDe(toma), { flex: 2 }), daC('Inscrição municipal', daTxt(toma, 'IM'), { flex: 1.5 }))}
-    ${daLinha(daC('Endereço', [daEndereco(endToma), daTxt(endToma, 'xBairro')].filter(Boolean).join(' - '), { flex: 4 }), daC('CEP', daCep(daTxt(endToma, 'CEP')), { flex: 1.5 }), daC('E-mail', daTxt(toma, 'email'), { flex: 2 }))}
-    ${daSecao('Serviço prestado')}
-    ${daLinha(daC('Código de tributação nacional', daTxt(serv, 'cTribNac'), { flex: 1.5 }), daC('Código de tributação municipal', daTxt(serv, 'cTribMun'), { flex: 1.5 }), daC('Local da prestação', daTxt(inf, 'xLocPrestacao'), { flex: 2 }))}
-    <div class="obs"><span class="r">Descrição do serviço</span>${daEsc(daTxt(serv, 'xDescServ'))}</div>
-    ${daSecao('Valores')}
-    ${daLinha(daC('Valor do serviço', daNum(daTxt(valoresDps, 'vServ')), { dir: true }), daC('Desconto incond.', daNum(daTxt(valoresDps, 'vDescIncond')), { dir: true }), daC('Base de cálculo', daNum(daTxt(valoresNf, 'vBC')), { dir: true }), daC('Alíquota ISS', daNum(daTxt(valoresNf, 'pAliqAplic') || daTxt(tribMun, 'pAliq')), { dir: true }), daC('Valor do ISS', daNum(daTxt(valoresNf, 'vISSQN')), { dir: true }), daC('Retenções', daNum(daTxt(valoresNf, 'vTotalRet')), { dir: true }), daC('Valor líquido', daNum(daTxt(valoresNf, 'vLiq')), { dir: true, destaque: true }))}
+    <div class="bloco cab-chave">
+      <div class="g">
+        ${daNfseCampo('Chave de Acesso da NFS-e', chave, 4)}
+        ${daNfseCampo('Número da NFS-e', daTxt(inf, 'nNFSe'))}
+        ${daNfseCampo('Competência da NFS-e', daData(daTxt(dps, 'dCompet')))}
+        ${daNfseCampo('Data e Hora da emissão da NFS-e', daDataHora(daTxt(inf, 'dhProc')), 2)}
+        ${daNfseCampo('Número da DPS', daTxt(dps, 'nDPS'))}
+        ${daNfseCampo('Série da DPS', daTxt(dps, 'serie'))}
+        ${daNfseCampo('Data e Hora da emissão da DPS', daDataHora(daTxt(dps, 'dhEmi')), 2)}
+      </div>
+      <div class="qr"><div id="qrNfse"></div>A autenticidade desta NFS-e pode ser verificada pela leitura deste código QR ou pela consulta da chave de acesso no portal nacional da NFS-e</div>
+    </div>
+    ${daNfseBlocoParte('Emitente da NFS-e — Prestador do Serviço', emitente, [
+      daNfseCampo('Simples Nacional na Data de Competência', DA_NFSE_SIMPLES[daTxt(regTrib, 'opSimpNac')] || daTxt(regTrib, 'opSimpNac'), 2),
+      daNfseCampo('Regime de Apuração Tributária pelo SN', DA_NFSE_REG_SN[daTxt(regTrib, 'regApTribSN')] || daTxt(regTrib, 'regApTribSN'), 2),
+    ])}
+    ${tomador ? daNfseBlocoParte('Tomador do Serviço', tomador) : '<div class="bloco"><h3>Tomador do Serviço</h3><div class="nao-ident">TOMADOR DO SERVIÇO NÃO IDENTIFICADO NA NFS-e</div></div>'}
+    ${intermediario ? daNfseBlocoParte('Intermediário do Serviço', intermediario) : '<div class="bloco"><div class="nao-ident">INTERMEDIÁRIO DO SERVIÇO NÃO IDENTIFICADO NA NFS-e</div></div>'}
+    ${daNfseBloco('Serviço Prestado', [
+      daNfseCampo('Código de Tributação Nacional', [daTxt(cServ, 'cTribNac'), daTxt(inf, 'xTribNac')].filter(Boolean).join(' - '), 2),
+      daNfseCampo('Código de Tributação Municipal', [daTxt(cServ, 'cTribMun'), daTxt(inf, 'xTribMun')].filter(Boolean).join(' - ')),
+      daNfseCampo('Local da Prestação', localPrestacao),
+      daNfseCampo('Código NBS', [daTxt(cServ, 'cNBS'), daTxt(inf, 'xNBS')].filter(Boolean).join(' - '), 2),
+      daNfseCampo('País da Prestação', daTxt(locPrest, 'cPaisPrestacao'), 2),
+      daNfseCampo('Descrição do Serviço', daTxt(cServ, 'xDescServ'), 4),
+    ])}
+    ${daNfseBloco('Tributação Municipal', [
+      daNfseCampo('Tributação do ISSQN', DA_NFSE_TRIB_ISSQN[daTxt(tribMun, 'tribISSQN')] || daTxt(tribMun, 'tribISSQN')),
+      daNfseCampo('País Resultado da Prestação do Serviço', daTxt(tribMun, 'cPaisResult')),
+      daNfseCampo('Município de Incidência do ISSQN', daTxt(inf, 'xLocIncid') || daNfseMunicipio(daTxt(inf, 'cLocIncid'), nomes)),
+      daNfseCampo('Regime Especial de Tributação', DA_NFSE_REG_ESP[daTxt(regTrib, 'regEspTrib')] || daTxt(regTrib, 'regEspTrib')),
+      daNfseCampo('Tipo de Imunidade', daTxt(tribMun, 'tpImunidade') ? (DA_NFSE_IMUNIDADE[daTxt(tribMun, 'tpImunidade')] || daTxt(tribMun, 'tpImunidade')) : ''),
+      daNfseCampo('Suspensão da Exigibilidade do ISSQN', exig ? (DA_NFSE_EXIG_SUSP[daTxt(exig, 'tpSusp')] || 'Sim') : 'Não'),
+      daNfseCampo('Número Processo Suspensão', daTxt(exig, 'nProcesso')),
+      daNfseCampo('Benefício Municipal', daTxt(bm, 'nBM')),
+      daNfseCampo('Valor do Serviço', daNfseMoeda(daTxt(valoresDps, 'vServ'))),
+      daNfseCampo('Desconto Incondicionado', daNfseMoeda(daTxt(valoresDps, 'vDescIncond'))),
+      daNfseCampo('Total Deduções/Reduções', daNfseMoeda(daTxt(valoresNf, 'vCalcDR') || daTxt(daFilho(valoresDps, 'vDedRed'), 'vDR'))),
+      daNfseCampo('Cálculo do BM', daNfseMoeda(daTxt(valoresNf, 'vCalcBM'))),
+      daNfseCampo('BC ISSQN', daNfseMoeda(daTxt(valoresNf, 'vBC'))),
+      daNfseCampo('Alíquota Aplicada', daTxt(valoresNf, 'pAliqAplic') || daTxt(tribMun, 'pAliq') ? `${daNum(daTxt(valoresNf, 'pAliqAplic') || daTxt(tribMun, 'pAliq'))}%` : ''),
+      daNfseCampo('Retenção do ISSQN', DA_NFSE_RET_ISSQN[tpRet] || tpRet),
+      daNfseCampo('ISSQN Apurado', daNfseMoeda(vISSQN)),
+    ])}
+    ${daNfseBloco('Tributação Federal', [
+      daNfseCampo('IRRF', daNfseMoeda(vRetIRRF)),
+      daNfseCampo('Contribuição Previdenciária - Retida', daNfseMoeda(vRetCP)),
+      daNfseCampo('Contribuições Sociais - Retidas', daNfseMoeda(vRetCSLL)),
+      daNfseCampo('Descrição Contrib. Sociais - Retidas', vRetCSLL ? 'PIS/COFINS/CSLL' : ''),
+      daNfseCampo('PIS - Débito Apuração Própria', retPisCofins === '1' ? '' : daNfseMoeda(vPis)),
+      daNfseCampo('COFINS - Débito Apuração Própria', retPisCofins === '1' ? '' : daNfseMoeda(vCofins)),
+    ])}
     ${daNfseIbsCbs(inf)}
-    ${daSecao('Informações complementares')}
-    <div class="obs">${daEsc(daTxt(dps, 'xInfComp') || daTxt(serv, 'xInfComp'))}</div>
+    ${daNfseBloco('Valor Total da NFS-e', [
+      daNfseCampo('Valor do Serviço', daNfseMoeda(daTxt(valoresDps, 'vServ'))),
+      daNfseCampo('Desconto Condicionado', daNfseMoeda(daTxt(valoresDps, 'vDescCond'))),
+      daNfseCampo('Desconto Incondicionado', daNfseMoeda(daTxt(valoresDps, 'vDescIncond'))),
+      daNfseCampo('ISSQN Retido', tpRet && tpRet !== '1' ? daNfseMoeda(vISSQN) : ''),
+      daNfseCampo('Total das Retenções Federais', somaRetFed ? daNfseMoeda(somaRetFed) : ''),
+      daNfseCampo('PIS/COFINS - Débito Apur. Própria', daNfseMoeda(pisCofinsProprio)),
+      daNfseCampo('Valor Líquido da NFS-e', daNfseMoeda(daTxt(valoresNf, 'vLiq')), 2),
+    ])}
+    ${daNfseBloco('Totais Aproximados dos Tributos', totSN ? [daNfseCampo('Simples Nacional', `${daNum(totSN)}%`, 4)] : [
+      daNfseCampo('Federais', aprox('vTotTribFed', 'pTotTribFed')),
+      daNfseCampo('Estaduais', aprox('vTotTribEst', 'pTotTribEst')),
+      daNfseCampo('Municipais', aprox('vTotTribMun', 'pTotTribMun'), 2),
+    ])}
+    ${daNfseBloco('Informações Complementares', [daNfseCampo('', [daTxt(dps, 'xInfComp') || daTxt(serv, 'xInfComp'), daTxt(inf, 'xOutInf')].filter(Boolean).join('\n'), 4)])}
     <div class="rodape">Gerado pelo Controle de Notas a partir do XML</div>
   </div>`;
-  return daPagina(`DANFSe ${daTxt(inf, 'nNFSe')} - ${daTxt(emit, 'xNome')}`, corpo, extra);
+  // QR Code da consulta pública (biblioteca carregada só nesta aba).
+  const scripts = urlConsulta ? `<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"><\/script>
+<script>try{var q=qrcode(0,'M');q.addData(${JSON.stringify(urlConsulta)});q.make();document.getElementById('qrNfse').innerHTML=q.createSvgTag({cellSize:2,margin:0,scalable:true});}catch(e){}<\/script>` : '';
+  return daPagina(`DANFSe ${daTxt(inf, 'nNFSe')} - ${emitente.nome}`, corpo, { ...extra, css: DA_CSS_NFSE, scripts });
 }
 
 // Devolve a página HTML do documento auxiliar, ou null se o XML não for de
