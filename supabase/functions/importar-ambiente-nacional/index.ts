@@ -16,7 +16,7 @@
 // não aceita as cifras do TLS do runtime. Secret opcional: DFE_CA_PEM (raízes extras, em PEM).
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { abrirPfx, type Credencial } from "./certificado.ts";
-import { consultarAdn, consultarSefaz, encerrarConexoes, iniciarExecucao, type Lote } from "./distribuicao.ts";
+import { consultarAdn, consultarSefaz, encerrarConexoes, inicioAdn, iniciarExecucao, type Lote } from "./distribuicao.ts";
 import { type Documento, interpretarCTe, interpretarNFe, interpretarNFSe } from "./leitura.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -148,6 +148,8 @@ async function buscarTudo(admin: SupabaseClient, soCnpj: string | null, _manual:
   if (error) throw error;
   if (!certs?.length) throw new ErroUsuario(soCnpj ? "Esta empresa não tem certificado cadastrado." : "Nenhuma empresa tem certificado cadastrado para a importação.");
 
+  const { data: cfg } = await admin.from("dfe_config").select("data_inicio").eq("id", true).maybeSingle();
+  const dataInicio: string | null = cfg?.data_inicio ?? null;
   const resultados: ResultadoConsulta[] = [];
   const orcamento = { documentos: 0 };
   for (const c of certs) {
@@ -172,7 +174,7 @@ async function buscarTudo(admin: SupabaseClient, soCnpj: string | null, _manual:
         resultados.push({ cnpj: c.cnpj, tipo, novos: 0, status: "limite", mensagem: "Fica para a próxima execução (limite de documentos por execução).", erro: false, adiado: true });
         continue;
       }
-      resultados.push(await consultarEmpresa(admin, cred, c.cnpj, credBanco.uf ?? c.uf ?? "15", tipo, inicio, orcamento));
+      resultados.push(await consultarEmpresa(admin, cred, c.cnpj, credBanco.uf ?? c.uf ?? "15", tipo, inicio, orcamento, dataInicio));
     }
   }
   return resultados;
@@ -183,7 +185,7 @@ async function gravarControle(admin: SupabaseClient, cnpj: string, tipo: Tipo, c
   if (error) console.error("dfe_controle", error);
 }
 
-async function consultarEmpresa(admin: SupabaseClient, cred: Credencial, cnpj: string, uf: string, tipo: Tipo, inicio: number, orcamento: { documentos: number }): Promise<ResultadoConsulta> {
+async function consultarEmpresa(admin: SupabaseClient, cred: Credencial, cnpj: string, uf: string, tipo: Tipo, inicio: number, orcamento: { documentos: number }, dataInicio: string | null): Promise<ResultadoConsulta> {
   const { data: ctl } = await admin.from("dfe_controle").select("*").eq("cnpj", cnpj).eq("tipo", tipo).maybeSingle();
   // A SEFAZ bloqueia (erro 656) quem consulta de novo antes de 1 hora depois de chegar ao fim — vale também para o botão.
   if (ctl?.proxima_consulta && new Date(ctl.proxima_consulta).getTime() > Date.now()) {
@@ -194,6 +196,14 @@ async function consultarEmpresa(admin: SupabaseClient, cred: Credencial, cnpj: s
   let novos = 0;
   let lote: Lote | null = null;
   try {
+    // NFS-e: o ADN entrega desde a primeira nota da empresa; pula o que é anterior à data de início
+    if (tipo === "nfse" && dataInicio) {
+      const pular = await inicioAdn(cred, cnpj, ult, dataInicio);
+      if (pular !== null) {
+        ult = pular;
+        await gravarControle(admin, cnpj, tipo, { ult_nsu: ult });
+      }
+    }
     for (let i = 0; i < LOTES_POR_CONSULTA; i++) {
       lote = tipo === "nfse" ? await consultarAdn(cred, cnpj, ult) : await consultarSefaz(tipo, cred, uf, cnpj, ult);
       novos += await gravarDocumentos(admin, tipo, cnpj, lote);
