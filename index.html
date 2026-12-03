@@ -5761,7 +5761,7 @@ function renderAnexosList(anexos, podeExcluir) {
 }
 
 // Visualizador de documentos anexados (a nota fiscal em si, comprovantes,
-// CT-e etc.) — abre o arquivo em uma nova aba do navegador (imagens e PDF
+// CT-e etc.) — XML de NF-e/CT-e/NFS-e vira o documento auxiliar; o resto abre o arquivo em uma nova aba do navegador (imagens e PDF
 // são exibidos direto pela própria aba; os demais tipos, como Word/Excel,
 // o navegador decide se exibe ou baixa). Isso mantém o modal de detalhe da
 // nota — com o diálogo interno (chat) e a lista de anexos — aberto e intacto
@@ -5779,6 +5779,24 @@ async function visualizarAnexoLocal(anexoId) {
       return;
     }
     const url = await getAnexoUrl(anexo);
+    // XML de NF-e/CT-e/NFS-e: mostra o documento auxiliar (DANFE, DACTE,
+    // DANFSe) montado a partir do XML; se não reconhecer, abre o arquivo.
+    if (novaAba && ehAnexoXml(anexo)) {
+      try {
+        const bytes = await (await fetch(url)).arrayBuffer();
+        let texto = new TextDecoder('utf-8').decode(bytes);
+        if (/^<\?xml[^>]*encoding=["']iso-8859-1/i.test(texto)) texto = new TextDecoder('iso-8859-1').decode(bytes);
+        const html = gerarDocumentoAuxiliarHtml(texto, { urlXml: url, nomeArquivo: anexo.nome_original });
+        if (html) {
+          novaAba.document.open();
+          novaAba.document.write(html);
+          novaAba.document.close();
+          return;
+        }
+      } catch (e) {
+        // se não der para montar, cai para abrir o arquivo como está
+      }
+    }
     if (novaAba) {
       novaAba.location.href = url;
     } else {
@@ -5788,6 +5806,460 @@ async function visualizarAnexoLocal(anexoId) {
     if (novaAba) novaAba.close();
     toast(e.message, 'error');
   }
+}
+
+// ---------------------------------------------------------------------------
+// Documento auxiliar a partir do XML (DANFE, DACTE e DANFSe simplificados).
+// Quando o anexo é um XML de NF-e, CT-e ou NFS-e, o "Visualizar" mostra a
+// nota formatada no modelo do documento auxiliar, em vez do XML cru. Tudo é
+// montado no navegador a partir do próprio XML; nada é enviado a terceiros.
+// ---------------------------------------------------------------------------
+const DA_CODE128 = ['212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213',
+  '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132',
+  '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211',
+  '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313',
+  '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331',
+  '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111',
+  '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214',
+  '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111',
+  '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141',
+  '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141',
+  '114131', '311141', '411131', '211412', '211214', '211232', '2331112'];
+
+// Código de barras CODE-128C (só dígitos, quantidade par) em SVG — o mesmo
+// padrão usado no DANFE/DACTE para a chave de acesso.
+function daCodigoBarrasSvg(digitos) {
+  if (!digitos || digitos.length % 2) return '';
+  const codigos = [105];
+  for (let i = 0; i < digitos.length; i += 2) codigos.push(Number(digitos.slice(i, i + 2)));
+  let soma = 105;
+  for (let i = 1; i < codigos.length; i++) soma += codigos[i] * i;
+  codigos.push(soma % 103, 106);
+  let x = 10; let barras = '';
+  for (const c of codigos) {
+    const larguras = DA_CODE128[c];
+    for (let i = 0; i < larguras.length; i++) {
+      const w = Number(larguras[i]);
+      if (i % 2 === 0) barras += `<rect x="${x}" y="0" width="${w}" height="50"/>`;
+      x += w;
+    }
+  }
+  return `<svg class="barras" viewBox="0 0 ${x + 10} 50" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">${barras}</svg>`;
+}
+
+const daEsc = (s) => escapeHtml(s ?? '');
+function daEl(pai, nome) { return pai ? pai.getElementsByTagNameNS('*', nome)[0] || null : null; }
+function daTodos(pai, nome) { return pai ? Array.from(pai.getElementsByTagNameNS('*', nome)) : []; }
+function daTxt(pai, nome) { const e = daEl(pai, nome); return e ? e.textContent.trim() : ''; }
+// Filho direto (para não pegar, por exemplo, o xNome do endereço de outro grupo).
+function daFilho(pai, nome) {
+  if (!pai) return null;
+  for (const c of pai.children) if (c.localName === nome) return c;
+  return null;
+}
+function daNum(v, casas = 2) {
+  if (v === '' || v == null) return '';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  return n.toLocaleString('pt-BR', { minimumFractionDigits: casas, maximumFractionDigits: casas });
+}
+function daQtd(v) {
+  if (v === '' || v == null) return '';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  return n.toLocaleString('pt-BR', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 4 });
+}
+function daDoc(v) {
+  const d = String(v || '').replace(/\D/g, '');
+  if (d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
+  if (d.length === 11) return d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+  return v || '';
+}
+function daCep(v) { const d = String(v || '').replace(/\D/g, ''); return d.length === 8 ? d.replace(/^(\d{5})(\d{3})$/, '$1-$2') : (v || ''); }
+function daFone(v) {
+  const d = String(v || '').replace(/\D/g, '');
+  if (d.length === 10) return d.replace(/^(\d{2})(\d{4})(\d{4})$/, '($1) $2-$3');
+  if (d.length === 11) return d.replace(/^(\d{2})(\d{5})(\d{4})$/, '($1) $2-$3');
+  return v || '';
+}
+function daChave(v) { return String(v || '').replace(/\D/g, '').replace(/(\d{4})(?=\d)/g, '$1 '); }
+function daData(v) {
+  const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : (v || '');
+}
+function daHora(v) { const m = String(v || '').match(/T(\d{2}:\d{2}:\d{2})/); return m ? m[1] : ''; }
+function daDataHora(v) { return v ? `${daData(v)} ${daHora(v)}`.trim() : ''; }
+function daDocDe(grupo) { return daDoc(daTxt(grupo, 'CNPJ') || daTxt(grupo, 'CPF')); }
+function daEndereco(ender) {
+  if (!ender) return '';
+  const partes = [daTxt(ender, 'xLgr'), daTxt(ender, 'nro'), daTxt(ender, 'xCpl')].filter(Boolean);
+  return partes.join(', ');
+}
+
+// Campo com rótulo pequeno e valor (o "quadrinho" padrão do DANFE).
+function daC(rotulo, valor, opts = {}) {
+  const estilo = [opts.flex != null ? `flex:${opts.flex}` : '', opts.w ? `flex:0 0 ${opts.w}` : ''].filter(Boolean).join(';');
+  const cls = ['c', opts.dir ? 'dir' : '', opts.centro ? 'centro' : '', opts.destaque ? 'destaque' : ''].filter(Boolean).join(' ');
+  return `<div class="${cls}" style="${estilo}"><span class="r">${daEsc(rotulo)}</span><span class="v">${valor === undefined || valor === null || valor === '' ? '&nbsp;' : daEsc(valor)}</span></div>`;
+}
+const daLinha = (...campos) => `<div class="l">${campos.join('')}</div>`;
+const daSecao = (titulo) => `<div class="sec">${daEsc(titulo)}</div>`;
+
+const DA_CSS = `
+  *{box-sizing:border-box}
+  body{margin:0;background:#e9ebef;font-family:Arial,Helvetica,sans-serif;color:#000}
+  .barra-topo{position:sticky;top:0;z-index:5;display:flex;gap:8px;align-items:center;padding:10px 16px;background:#1f2430;color:#fff;font-size:13px}
+  .barra-topo button,.barra-topo a{background:#f5a524;color:#1f2430;border:0;border-radius:6px;padding:7px 14px;font-weight:700;font-size:13px;cursor:pointer;text-decoration:none}
+  .barra-topo a.sec2{background:#3a4152;color:#fff}
+  .barra-topo .info{opacity:.75;margin-left:auto;font-size:12px}
+  .folha{position:relative;width:210mm;min-height:297mm;margin:16px auto;background:#fff;padding:7mm;box-shadow:0 2px 12px rgba(0,0,0,.25);font-size:8.5px;overflow:hidden}
+  .l{display:flex;width:100%}
+  .c{flex:1;border:1px solid #000;margin:0 -1px -1px 0;padding:1px 3px 2px;min-height:22px;min-width:0;overflow:hidden}
+  .c .r{display:block;font-size:6.2px;text-transform:uppercase;line-height:1.25;color:#222}
+  .c .v{display:block;font-size:9px;font-weight:600;line-height:1.3;white-space:pre-wrap;word-break:break-word}
+  .c.dir .v{text-align:right}.c.centro .v{text-align:center}
+  .c.destaque .v{font-size:11px;font-weight:700}
+  .sec{font-size:7.5px;font-weight:700;text-transform:uppercase;margin:5px 0 1px}
+  .canhoto{display:flex;border:1px dashed #000;margin-bottom:6px}
+  .cab{display:flex;align-items:stretch}
+  .cab .emit{flex:0 0 40%;border:1px solid #000;margin:0 -1px -1px 0;padding:4px 6px;text-align:center}
+  .cab .emit .nome{font-size:12px;font-weight:700;margin:2px 0 4px}
+  .cab .emit .end{font-size:8.5px;line-height:1.4}
+  .cab .titulo{flex:0 0 17%;border:1px solid #000;margin:0 -1px -1px 0;padding:4px;text-align:center}
+  .cab .titulo .t1{font-size:15px;font-weight:700}
+  .cab .titulo .t2{font-size:7.5px;margin:2px 0 4px}
+  .cab .titulo .es{display:flex;justify-content:center;align-items:center;gap:6px;font-size:8px;text-align:left}
+  .cab .titulo .es b{border:1px solid #000;padding:2px 6px;font-size:13px}
+  .cab .titulo .num{font-size:10px;font-weight:700;margin-top:4px;line-height:1.4}
+  .cab .chave{flex:1;display:flex;flex-direction:column}
+  .cab .chave .bc{border:1px solid #000;margin:0 -1px -1px 0;padding:4px 6px}
+  .barras{display:block;width:100%;height:42px}
+  .cab .chave .consulta{flex:1;border:1px solid #000;margin:0 -1px -1px 0;padding:4px 6px;font-size:8.5px;text-align:center;display:flex;align-items:center;justify-content:center}
+  table.itens{width:100%;border-collapse:collapse;font-size:7.4px}
+  table.itens th{border:1px solid #000;font-size:6.2px;font-weight:700;padding:2px;text-transform:uppercase;background:#f2f2f2}
+  table.itens td{border-left:1px solid #000;border-right:1px solid #000;padding:2px 3px;vertical-align:top}
+  table.itens tbody tr:last-child td{border-bottom:1px solid #000}
+  table.itens td.n{text-align:right;white-space:nowrap}
+  table.itens td.cen{text-align:center}
+  table.itens .info-item{font-size:6.8px;color:#333;font-style:italic}
+  .obs{border:1px solid #000;padding:3px 5px;min-height:60px;font-size:8px;white-space:pre-wrap;word-break:break-word}
+  .obs .r{display:block;font-size:6.2px;text-transform:uppercase;margin-bottom:2px}
+  .dup{display:flex;flex-wrap:wrap;border:1px solid #000;padding:2px}
+  .dup div{flex:0 0 25%;font-size:8px;padding:2px 4px}
+  .marca{position:absolute;top:42%;left:50%;transform:translate(-50%,-50%) rotate(-30deg);font-size:46px;font-weight:700;color:rgba(200,0,0,.18);white-space:nowrap;pointer-events:none}
+  .rodape{margin-top:6px;font-size:7px;color:#555;text-align:right}
+  @media print{
+    @page{size:A4;margin:0}
+    body{background:#fff}
+    .barra-topo{display:none}
+    .folha{margin:0;box-shadow:none;width:auto;min-height:auto}
+    table.itens thead{display:table-header-group}
+    table.itens tr{page-break-inside:avoid}
+  }`;
+
+function daPagina(titulo, corpo, { urlXml, nomeArquivo } = {}) {
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${daEsc(titulo)}</title><style>${DA_CSS}</style></head><body>
+<div class="barra-topo">
+  <button type="button" onclick="window.print()">🖨️ Imprimir / Salvar PDF</button>
+  ${urlXml ? `<a class="sec2" href="${daEsc(urlXml)}" target="_blank" rel="noopener">Ver XML original</a>` : ''}
+  <span class="info">${daEsc(nomeArquivo || '')} · Representação gerada a partir do XML anexado</span>
+</div>
+${corpo}
+</body></html>`;
+}
+
+// Marca d'água quando o documento não tem autorização válida.
+function daMarca(tpAmb, cStat, temProtocolo) {
+  if (tpAmb === '2') return '<div class="marca">HOMOLOGAÇÃO — SEM VALOR FISCAL</div>';
+  if (!temProtocolo) return '<div class="marca">SEM PROTOCOLO DE AUTORIZAÇÃO</div>';
+  if (cStat && !['100', '150'].includes(cStat)) return '<div class="marca">NÃO AUTORIZADA</div>';
+  return '';
+}
+
+const DA_MOD_FRETE = {
+  0: '0 - Por conta do Remetente', 1: '1 - Por conta do Destinatário', 2: '2 - Por conta de Terceiros',
+  3: '3 - Próprio por conta do Remetente', 4: '4 - Próprio por conta do Destinatário', 9: '9 - Sem Ocorrência de Transporte',
+};
+
+function daMontarDanfe(doc, extra) {
+  const inf = daEl(doc, 'infNFe');
+  const ide = daFilho(inf, 'ide');
+  const emit = daFilho(inf, 'emit'); const enderEmit = daFilho(emit, 'enderEmit');
+  const dest = daFilho(inf, 'dest'); const enderDest = daFilho(dest, 'enderDest');
+  const tot = daEl(daFilho(inf, 'total'), 'ICMSTot');
+  const transp = daFilho(inf, 'transp'); const transporta = daFilho(transp, 'transporta');
+  const vol = daFilho(transp, 'vol'); const veic = daFilho(transp, 'veicTransp');
+  const cobr = daFilho(inf, 'cobr'); const fat = daFilho(cobr, 'fat');
+  const infAdic = daFilho(inf, 'infAdic');
+  const prot = daEl(doc, 'infProt');
+  const chave = (inf.getAttribute('Id') || '').replace(/\D/g, '') || daTxt(prot, 'chNFe');
+  const numero = daTxt(ide, 'nNF').padStart(9, '0').replace(/^(\d{3})(\d{3})(\d{3})$/, '$1.$2.$3');
+  const serie = daTxt(ide, 'serie').padStart(3, '0');
+  const protocolo = prot ? `${daTxt(prot, 'nProt')} - ${daDataHora(daTxt(prot, 'dhRecbto'))}` : '';
+  const nfce = daTxt(ide, 'mod') === '65';
+
+  const fone = daFone(daTxt(enderEmit, 'fone'));
+  const cabecalho = `
+  <div class="cab">
+    <div class="emit">
+      <div class="r" style="font-size:6.2px;text-transform:uppercase;text-align:left">Identificação do emitente</div>
+      <div class="nome">${daEsc(daTxt(emit, 'xNome'))}</div>
+      <div class="end">${daEsc(daEndereco(enderEmit))}<br>${daEsc(daTxt(enderEmit, 'xBairro'))} - ${daEsc(daCep(daTxt(enderEmit, 'CEP')))}<br>${daEsc(daTxt(enderEmit, 'xMun'))} - ${daEsc(daTxt(enderEmit, 'UF'))}${fone ? `<br>Fone: ${daEsc(fone)}` : ''}</div>
+    </div>
+    <div class="titulo">
+      <div class="t1">${nfce ? 'DANFE NFC-e' : 'DANFE'}</div>
+      <div class="t2">Documento Auxiliar da Nota Fiscal Eletrônica</div>
+      <div class="es"><span>0 - ENTRADA<br>1 - SAÍDA</span><b>${daEsc(daTxt(ide, 'tpNF'))}</b></div>
+      <div class="num">Nº ${daEsc(numero)}<br>SÉRIE ${daEsc(serie)}</div>
+    </div>
+    <div class="chave">
+      <div class="bc">${daCodigoBarrasSvg(chave)}</div>
+      ${daLinha(daC('Chave de acesso', daChave(chave), { centro: true }))}
+      <div class="consulta">Consulta de autenticidade no portal nacional da NF-e<br>www.nfe.fazenda.gov.br/portal ou no site da Sefaz Autorizadora</div>
+    </div>
+  </div>
+  ${daLinha(daC('Natureza da operação', daTxt(ide, 'natOp'), { flex: 6 }), daC('Protocolo de autorização de uso', protocolo, { flex: 4, centro: true }))}
+  ${daLinha(daC('Inscrição estadual', daTxt(emit, 'IE')), daC('Inscrição estadual do subst. trib.', daTxt(emit, 'IEST')), daC('CNPJ / CPF', daDocDe(emit)))}`;
+
+  const destinatario = dest ? `
+  ${daSecao('Destinatário / Remetente')}
+  ${daLinha(daC('Nome / Razão social', daTxt(dest, 'xNome'), { flex: 6 }), daC('CNPJ / CPF', daDocDe(dest) || daTxt(dest, 'idEstrangeiro'), { flex: 2.5 }), daC('Data da emissão', daData(daTxt(ide, 'dhEmi') || daTxt(ide, 'dEmi')), { flex: 1.5, centro: true }))}
+  ${daLinha(daC('Endereço', daEndereco(enderDest), { flex: 5 }), daC('Bairro / Distrito', daTxt(enderDest, 'xBairro'), { flex: 2.5 }), daC('CEP', daCep(daTxt(enderDest, 'CEP')), { flex: 1 }), daC('Data da saída/entrada', daData(daTxt(ide, 'dhSaiEnt') || daTxt(ide, 'dSaiEnt')), { flex: 1.5, centro: true }))}
+  ${daLinha(daC('Município', daTxt(enderDest, 'xMun'), { flex: 4 }), daC('Fone / Fax', daFone(daTxt(enderDest, 'fone')), { flex: 2 }), daC('UF', daTxt(enderDest, 'UF'), { flex: 0.6, centro: true }), daC('Inscrição estadual', daTxt(dest, 'IE'), { flex: 1.9 }), daC('Hora da saída/entrada', daHora(daTxt(ide, 'dhSaiEnt')) || daTxt(ide, 'hSaiEnt'), { flex: 1.5, centro: true }))}` : '';
+
+  const dups = daTodos(cobr, 'dup');
+  const fatura = (fat || dups.length) ? `
+  ${daSecao('Fatura / Duplicatas')}
+  ${fat ? daLinha(daC('Número', daTxt(fat, 'nFat')), daC('Valor original', daNum(daTxt(fat, 'vOrig')), { dir: true }), daC('Desconto', daNum(daTxt(fat, 'vDesc')), { dir: true }), daC('Valor líquido', daNum(daTxt(fat, 'vLiq')), { dir: true })) : ''}
+  ${dups.length ? `<div class="dup">${dups.map((d) => `<div>Nº ${daEsc(daTxt(d, 'nDup'))}<br>Venc. ${daEsc(daData(daTxt(d, 'dVenc')))}<br><b>R$ ${daEsc(daNum(daTxt(d, 'vDup')))}</b></div>`).join('')}</div>` : ''}` : '';
+
+  const pagamentos = daTodos(daFilho(inf, 'pag'), 'detPag');
+  const imposto = `
+  ${daSecao('Cálculo do imposto')}
+  ${daLinha(daC('Base de cálc. do ICMS', daNum(daTxt(tot, 'vBC')), { dir: true }), daC('Valor do ICMS', daNum(daTxt(tot, 'vICMS')), { dir: true }), daC('Base de cálc. ICMS S.T.', daNum(daTxt(tot, 'vBCST')), { dir: true }), daC('Valor do ICMS subst.', daNum(daTxt(tot, 'vST')), { dir: true }), daC('V. imp. importação', daNum(daTxt(tot, 'vII')), { dir: true }), daC('V. tot. tributos', daNum(daTxt(tot, 'vTotTrib')), { dir: true }), daC('Valor total dos produtos', daNum(daTxt(tot, 'vProd')), { dir: true }))}
+  ${daLinha(daC('Valor do frete', daNum(daTxt(tot, 'vFrete')), { dir: true }), daC('Valor do seguro', daNum(daTxt(tot, 'vSeg')), { dir: true }), daC('Desconto', daNum(daTxt(tot, 'vDesc')), { dir: true }), daC('Outras despesas', daNum(daTxt(tot, 'vOutro')), { dir: true }), daC('Valor total do IPI', daNum(daTxt(tot, 'vIPI')), { dir: true }), daC('V. ICMS UF dest.', daNum(daTxt(tot, 'vICMSUFDest')), { dir: true }), daC('Valor total da nota', daNum(daTxt(tot, 'vNF')), { dir: true, destaque: true }))}`;
+
+  const transporte = `
+  ${daSecao('Transportador / Volumes transportados')}
+  ${daLinha(daC('Nome / Razão social', daTxt(transporta, 'xNome'), { flex: 4 }), daC('Frete por conta', DA_MOD_FRETE[daTxt(transp, 'modFrete')] || daTxt(transp, 'modFrete'), { flex: 2.4 }), daC('Código ANTT', daTxt(veic, 'RNTC'), { flex: 1.2 }), daC('Placa do veículo', daTxt(veic, 'placa'), { flex: 1.2 }), daC('UF', daTxt(veic, 'UF'), { flex: 0.5 }), daC('CNPJ / CPF', daDocDe(transporta), { flex: 2 }))}
+  ${daLinha(daC('Endereço', daTxt(transporta, 'xEnder'), { flex: 4.6 }), daC('Município', daTxt(transporta, 'xMun'), { flex: 3 }), daC('UF', daTxt(transporta, 'UF'), { flex: 0.5 }), daC('Inscrição estadual', daTxt(transporta, 'IE'), { flex: 2 }))}
+  ${daLinha(daC('Quantidade', daQtd(daTxt(vol, 'qVol')), { dir: true }), daC('Espécie', daTxt(vol, 'esp')), daC('Marca', daTxt(vol, 'marca')), daC('Numeração', daTxt(vol, 'nVol')), daC('Peso bruto', daNum(daTxt(vol, 'pesoB'), 3), { dir: true }), daC('Peso líquido', daNum(daTxt(vol, 'pesoL'), 3), { dir: true }))}`;
+
+  const linhasItens = daTodos(inf, 'det').map((det) => {
+    const prod = daFilho(det, 'prod');
+    const imp = daFilho(det, 'imposto');
+    const icmsGrupo = daFilho(imp, 'ICMS'); const icms = icmsGrupo ? icmsGrupo.firstElementChild : null;
+    const ipi = daEl(imp, 'IPITrib');
+    const cst = icms ? `${daTxt(icms, 'orig')}${daTxt(icms, 'CST') || daTxt(icms, 'CSOSN')}` : '';
+    const infItem = daTxt(det, 'infAdProd');
+    return `<tr>
+      <td>${daEsc(daTxt(prod, 'cProd'))}</td>
+      <td>${daEsc(daTxt(prod, 'xProd'))}${infItem ? `<div class="info-item">${daEsc(infItem)}</div>` : ''}</td>
+      <td class="cen">${daEsc(daTxt(prod, 'NCM'))}</td>
+      <td class="cen">${daEsc(cst)}</td>
+      <td class="cen">${daEsc(daTxt(prod, 'CFOP'))}</td>
+      <td class="cen">${daEsc(daTxt(prod, 'uCom'))}</td>
+      <td class="n">${daEsc(daQtd(daTxt(prod, 'qCom')))}</td>
+      <td class="n">${daEsc(daNum(daTxt(prod, 'vUnCom'), 2))}</td>
+      <td class="n">${daEsc(daNum(daTxt(prod, 'vDesc')))}</td>
+      <td class="n">${daEsc(daNum(daTxt(prod, 'vProd')))}</td>
+      <td class="n">${daEsc(daNum(daTxt(icms, 'vBC')))}</td>
+      <td class="n">${daEsc(daNum(daTxt(icms, 'vICMS')))}</td>
+      <td class="n">${daEsc(daNum(daTxt(ipi, 'vIPI')))}</td>
+      <td class="n">${daEsc(daNum(daTxt(icms, 'pICMS')))}</td>
+      <td class="n">${daEsc(daNum(daTxt(ipi, 'pIPI')))}</td>
+    </tr>`;
+  }).join('');
+  const itens = `
+  ${daSecao('Dados dos produtos / serviços')}
+  <table class="itens"><thead><tr>
+    <th>Código</th><th style="width:30%">Descrição do produto / serviço</th><th>NCM/SH</th><th>CST</th><th>CFOP</th><th>Un.</th><th>Qtd.</th><th>V. unit.</th><th>V. desc.</th><th>V. total</th><th>BC ICMS</th><th>V. ICMS</th><th>V. IPI</th><th>Alíq. ICMS</th><th>Alíq. IPI</th>
+  </tr></thead><tbody>${linhasItens}</tbody></table>`;
+
+  const infCpl = daTxt(infAdic, 'infCpl'); const infFisco = daTxt(infAdic, 'infAdFisco');
+  const formasPag = { '01': 'Dinheiro', '02': 'Cheque', '03': 'Cartão de crédito', '04': 'Cartão de débito', '05': 'Crédito loja', '10': 'Vale alimentação', '11': 'Vale refeição', '12': 'Vale presente', '13': 'Vale combustível', '15': 'Boleto', '16': 'Depósito', '17': 'PIX', '18': 'Transferência', '19': 'Fidelidade', '90': 'Sem pagamento', '99': 'Outros' };
+  const pagTxt = pagamentos.map((p) => `${formasPag[daTxt(p, 'tPag')] || daTxt(p, 'tPag')}: R$ ${daNum(daTxt(p, 'vPag'))}`).join(' · ');
+  const adicionais = `
+  ${daSecao('Dados adicionais')}
+  <div class="l">
+    <div class="obs" style="flex:2"><span class="r">Informações complementares</span>${daEsc([infCpl, pagTxt ? `Pagamento: ${pagTxt}` : ''].filter(Boolean).join('\n'))}</div>
+    <div class="obs" style="flex:1;margin-left:-1px"><span class="r">Reservado ao fisco</span>${daEsc(infFisco)}</div>
+  </div>`;
+
+  const canhoto = `
+  <div class="canhoto">
+    ${daC(`Recebemos de ${daTxt(emit, 'xNome')} os produtos/serviços constantes da nota fiscal indicada ao lado. Emissão: ${daData(daTxt(ide, 'dhEmi'))} · Destinatário: ${daTxt(dest, 'xNome')} · Valor total: R$ ${daNum(daTxt(tot, 'vNF'))}`, '', { flex: 8 })}
+    ${daC('NF-e', `Nº ${numero} · Série ${serie}`, { flex: 2, centro: true })}
+  </div>
+  <div class="l" style="margin-top:-7px;margin-bottom:6px">${daC('Data de recebimento', '', { flex: 2 })}${daC('Identificação e assinatura do recebedor', '', { flex: 8 })}</div>`;
+
+  const corpo = `<div class="folha">${daMarca(daTxt(ide, 'tpAmb'), daTxt(prot, 'cStat'), !!prot)}
+    ${canhoto}${cabecalho}${destinatario}${fatura}${imposto}${transporte}${itens}${adicionais}
+    <div class="rodape">Gerado pelo Controle de Notas a partir do XML · ${daEsc(prot ? `${daTxt(prot, 'cStat')} - ${daTxt(prot, 'xMotivo')}` : 'XML sem protocolo')}</div>
+  </div>`;
+  return daPagina(`DANFE NF ${daTxt(ide, 'nNF')} - ${daTxt(emit, 'xNome')}`, corpo, extra);
+}
+
+// Resumo da NF-e (resNFe), que é o que o Ambiente Nacional entrega antes da
+// manifestação do destinatário: não tem itens, só os dados principais.
+function daMontarResumoNfe(doc, extra) {
+  const r = daEl(doc, 'resNFe');
+  const sit = { 1: 'Autorizada', 2: 'Denegada', 3: 'Cancelada' }[daTxt(r, 'cSitNFe')] || daTxt(r, 'cSitNFe');
+  const chave = daTxt(r, 'chNFe');
+  const corpo = `<div class="folha" style="min-height:auto">
+    <div class="cab">
+      <div class="titulo" style="flex:0 0 30%"><div class="t1">RESUMO NF-e</div><div class="t2">O XML completo (com os itens) chega após a manifestação do destinatário.</div></div>
+      <div class="chave"><div class="bc">${daCodigoBarrasSvg(chave)}</div>${daLinha(daC('Chave de acesso', daChave(chave), { centro: true }))}</div>
+    </div>
+    ${daLinha(daC('Emitente', daTxt(r, 'xNome'), { flex: 5 }), daC('CNPJ / CPF', daDoc(daTxt(r, 'CNPJ') || daTxt(r, 'CPF')), { flex: 2 }), daC('Inscrição estadual', daTxt(r, 'IE'), { flex: 2 }))}
+    ${daLinha(daC('Data de emissão', daDataHora(daTxt(r, 'dhEmi'))), daC('Tipo', daTxt(r, 'tpNF') === '0' ? '0 - Entrada' : '1 - Saída'), daC('Valor total da nota', daNum(daTxt(r, 'vNF')), { dir: true, destaque: true }), daC('Protocolo', daTxt(r, 'nProt')), daC('Situação', sit))}
+  </div>`;
+  return daPagina(`Resumo NF-e - ${daTxt(r, 'xNome')}`, corpo, extra);
+}
+
+function daParticipante(titulo, g) {
+  if (!g) return '';
+  const ender = Array.from(g.children).find((c) => /^ender/.test(c.localName));
+  return `<div style="flex:1;min-width:0">${daSecao(titulo)}
+    ${daLinha(daC('Nome / Razão social', daTxt(g, 'xNome')))}
+    ${daLinha(daC('Endereço', [daEndereco(ender), daTxt(ender, 'xBairro')].filter(Boolean).join(' - ')))}
+    ${daLinha(daC('Município', `${daTxt(ender, 'xMun')} - ${daTxt(ender, 'UF')}`, { flex: 3 }), daC('CEP', daCep(daTxt(ender, 'CEP')), { flex: 1.3 }))}
+    ${daLinha(daC('CNPJ / CPF', daDocDe(g), { flex: 2 }), daC('Inscrição estadual', daTxt(g, 'IE'), { flex: 1.5 }), daC('Fone', daFone(daTxt(g, 'fone')), { flex: 1.5 }))}
+  </div>`;
+}
+
+const DA_MODAL_CTE = { '01': 'Rodoviário', '02': 'Aéreo', '03': 'Aquaviário', '04': 'Ferroviário', '05': 'Dutoviário', '06': 'Multimodal' };
+
+function daMontarDacte(doc, extra) {
+  const inf = daEl(doc, 'infCte');
+  const ide = daFilho(inf, 'ide');
+  const emit = daFilho(inf, 'emit'); const enderEmit = daFilho(emit, 'enderEmit');
+  const rem = daFilho(inf, 'rem'); const exped = daFilho(inf, 'exped'); const receb = daFilho(inf, 'receb'); const dest = daFilho(inf, 'dest');
+  const vPrest = daFilho(inf, 'vPrest');
+  const icmsGrupo = daEl(daFilho(inf, 'imp'), 'ICMS'); const icms = icmsGrupo ? icmsGrupo.firstElementChild : null;
+  const norm = daFilho(inf, 'infCTeNorm'); const carga = daFilho(norm, 'infCarga');
+  const prot = daEl(doc, 'infProt');
+  const chave = (inf.getAttribute('Id') || '').replace(/\D/g, '') || daTxt(prot, 'chCTe');
+  const toma4 = daEl(ide, 'toma4');
+  const codToma = daTxt(daEl(ide, 'toma3') || daEl(ide, 'toma03') || toma4, 'toma');
+  const tomador = toma4 || { 0: rem, 1: exped, 2: receb, 3: dest }[codToma] || null;
+  const nomesToma = { 0: 'Remetente', 1: 'Expedidor', 2: 'Recebedor', 3: 'Destinatário', 4: 'Outros' };
+  const protocolo = prot ? `${daTxt(prot, 'nProt')} - ${daDataHora(daTxt(prot, 'dhRecbto'))}` : '';
+  const fone = daFone(daTxt(enderEmit, 'fone'));
+
+  const cabecalho = `
+  <div class="cab">
+    <div class="emit">
+      <div class="nome">${daEsc(daTxt(emit, 'xNome'))}</div>
+      <div class="end">${daEsc(daEndereco(enderEmit))}<br>${daEsc(daTxt(enderEmit, 'xBairro'))} - ${daEsc(daCep(daTxt(enderEmit, 'CEP')))}<br>${daEsc(daTxt(enderEmit, 'xMun'))} - ${daEsc(daTxt(enderEmit, 'UF'))}${fone ? `<br>Fone: ${daEsc(fone)}` : ''}<br>CNPJ: ${daEsc(daDocDe(emit))} · IE: ${daEsc(daTxt(emit, 'IE'))}</div>
+    </div>
+    <div class="titulo">
+      <div class="t1">DACTE</div>
+      <div class="t2">Documento Auxiliar do Conhecimento de Transporte Eletrônico</div>
+      <div class="num">Modal: ${daEsc(DA_MODAL_CTE[daTxt(ide, 'modal')] || daTxt(ide, 'modal'))}<br>Nº ${daEsc(daTxt(ide, 'nCT'))} · SÉRIE ${daEsc(daTxt(ide, 'serie'))}</div>
+    </div>
+    <div class="chave">
+      <div class="bc">${daCodigoBarrasSvg(chave)}</div>
+      ${daLinha(daC('Chave de acesso', daChave(chave), { centro: true }))}
+      ${daLinha(daC('Protocolo de autorização de uso', protocolo, { centro: true }))}
+    </div>
+  </div>
+  ${daLinha(daC('CFOP - Natureza da operação', `${daTxt(ide, 'CFOP')} - ${daTxt(ide, 'natOp')}`, { flex: 4 }), daC('Data de emissão', daDataHora(daTxt(ide, 'dhEmi')), { flex: 2 }), daC('Tomador do serviço', nomesToma[codToma] || (toma4 ? 'Outros' : ''), { flex: 1.5 }))}
+  ${daLinha(daC('Início da prestação', `${daTxt(ide, 'xMunIni')} - ${daTxt(ide, 'UFIni')}`), daC('Término da prestação', `${daTxt(ide, 'xMunFim')} - ${daTxt(ide, 'UFFim')}`))}`;
+
+  const participantes = `
+  <div class="l" style="gap:0">${daParticipante('Remetente', rem)}${daParticipante('Destinatário', dest)}</div>
+  ${exped || receb ? `<div class="l">${daParticipante('Expedidor', exped) || '<div style="flex:1"></div>'}${daParticipante('Recebedor', receb) || '<div style="flex:1"></div>'}</div>` : ''}
+  ${tomador ? `${daSecao('Tomador do serviço')}${daLinha(daC('Nome / Razão social', daTxt(tomador, 'xNome'), { flex: 4 }), daC('CNPJ / CPF', daDocDe(tomador), { flex: 2 }), daC('Inscrição estadual', daTxt(tomador, 'IE'), { flex: 1.5 }))}` : ''}`;
+
+  const qtds = daTodos(carga, 'infQ').map((q) => daC(daTxt(q, 'tpMed') || 'Quantidade', `${daQtd(daTxt(q, 'qCarga'))} ${{ '00': 'M3', '01': 'KG', '02': 'TON', '03': 'UN', '04': 'LT', '05': 'MMBTU' }[daTxt(q, 'cUnid')] || ''}`, { dir: true }));
+  const cargaHtml = carga ? `
+  ${daSecao('Informações da carga')}
+  ${daLinha(daC('Produto predominante', daTxt(carga, 'proPred'), { flex: 3 }), daC('Outras características', daTxt(carga, 'xOutCat'), { flex: 2 }), daC('Valor total da carga', daNum(daTxt(carga, 'vCarga')), { flex: 1.5, dir: true }))}
+  ${qtds.length ? daLinha(...qtds) : ''}` : '';
+
+  const comps = daTodos(vPrest, 'Comp');
+  const prestacao = `
+  ${daSecao('Componentes do valor da prestação do serviço')}
+  ${daLinha(...(comps.length ? comps.map((c) => daC(daTxt(c, 'xNome'), daNum(daTxt(c, 'vComp')), { dir: true })) : [daC('Componentes', '—')]), daC('Valor total do serviço', daNum(daTxt(vPrest, 'vTPrest')), { dir: true, destaque: true }), daC('Valor a receber', daNum(daTxt(vPrest, 'vRec')), { dir: true, destaque: true }))}
+  ${daSecao('Informações relativas ao imposto')}
+  ${daLinha(daC('Situação tributária', daTxt(icms, 'CST') || (icms ? icms.localName : '')), daC('Base de cálculo', daNum(daTxt(icms, 'vBC')), { dir: true }), daC('Alíq. ICMS', daNum(daTxt(icms, 'pICMS')), { dir: true }), daC('Valor do ICMS', daNum(daTxt(icms, 'vICMS')), { dir: true }), daC('% Red. BC', daNum(daTxt(icms, 'pRedBC')), { dir: true }))}`;
+
+  const docsNfe = daTodos(daFilho(norm, 'infDoc'), 'infNFe').map((n) => daTxt(n, 'chave')).filter(Boolean);
+  const documentos = docsNfe.length ? `
+  ${daSecao('Documentos originários')}
+  <table class="itens"><thead><tr><th style="width:8%">Tipo</th><th>Chave de acesso</th><th style="width:20%">CNPJ emitente</th><th style="width:14%">Nº / Série</th></tr></thead>
+  <tbody>${docsNfe.map((k) => `<tr><td class="cen">NF-e</td><td>${daEsc(daChave(k))}</td><td>${daEsc(daDoc(k.slice(6, 20)))}</td><td class="cen">${Number(k.slice(25, 34))} / ${Number(k.slice(22, 25))}</td></tr>`).join('')}</tbody></table>` : '';
+
+  const obsTexto = [daTxt(daFilho(inf, 'compl'), 'xObs'), ...daTodos(daFilho(inf, 'compl'), 'ObsCont').map((o) => `${o.getAttribute('xCampo') || ''}: ${daTxt(o, 'xTexto')}`)].filter(Boolean).join('\n');
+  const obs = `${daSecao('Observações')}<div class="obs">${daEsc(obsTexto)}</div>`;
+
+  const corpo = `<div class="folha">${daMarca(daTxt(ide, 'tpAmb'), daTxt(prot, 'cStat'), !!prot)}
+    ${cabecalho}${participantes}${cargaHtml}${prestacao}${documentos}${obs}
+    <div class="rodape">Gerado pelo Controle de Notas a partir do XML · ${daEsc(prot ? `${daTxt(prot, 'cStat')} - ${daTxt(prot, 'xMotivo')}` : 'XML sem protocolo')}</div>
+  </div>`;
+  return daPagina(`DACTE ${daTxt(ide, 'nCT')} - ${daTxt(emit, 'xNome')}`, corpo, extra);
+}
+
+// NFS-e do padrão nacional (infNFSe + DPS).
+function daMontarDanfse(doc, extra) {
+  const inf = daEl(doc, 'infNFSe');
+  const dps = daEl(inf, 'infDPS');
+  const emit = daFilho(inf, 'emit'); const prest = daFilho(dps, 'prest');
+  const toma = daFilho(dps, 'toma'); const serv = daFilho(dps, 'serv');
+  const valoresNf = daFilho(inf, 'valores'); const valoresDps = daFilho(dps, 'valores');
+  const chave = (inf.getAttribute('Id') || '').replace(/\D/g, '');
+  const enderEmit = daFilho(emit, 'enderNac') || daEl(emit, 'end');
+  const endToma = daEl(toma, 'end');
+  const tribMun = daEl(valoresDps, 'tribMun');
+  const corpo = `<div class="folha" style="min-height:auto">
+    <div class="cab">
+      <div class="emit">
+        <div class="nome">${daEsc(daTxt(emit, 'xNome') || daTxt(prest, 'xNome'))}</div>
+        <div class="end">${daEsc(daEndereco(enderEmit))}${enderEmit ? `<br>${daEsc(daTxt(enderEmit, 'xBairro'))} - ${daEsc(daCep(daTxt(enderEmit, 'CEP')))}` : ''}<br>CNPJ/CPF: ${daEsc(daDocDe(emit) || daDocDe(prest))}${daTxt(emit, 'IM') ? ` · IM: ${daEsc(daTxt(emit, 'IM'))}` : ''}</div>
+      </div>
+      <div class="titulo">
+        <div class="t1">DANFSe</div>
+        <div class="t2">Documento Auxiliar da NFS-e</div>
+        <div class="num">Nº ${daEsc(daTxt(inf, 'nNFSe'))}<br>DPS ${daEsc(daTxt(dps, 'nDPS'))} · Série ${daEsc(daTxt(dps, 'serie'))}</div>
+      </div>
+      <div class="chave">
+        ${daLinha(daC('Chave de acesso da NFS-e', daChave(chave), { centro: true }))}
+        ${daLinha(daC('Data/hora da emissão', daDataHora(daTxt(dps, 'dhEmi')), { centro: true }), daC('Competência', daData(daTxt(dps, 'dCompet')), { centro: true }))}
+        ${daLinha(daC('Processamento', daDataHora(daTxt(inf, 'dhProc')), { centro: true }), daC('Município de emissão', daTxt(inf, 'xLocEmi'), { centro: true }))}
+      </div>
+    </div>
+    ${daSecao('Tomador do serviço')}
+    ${daLinha(daC('Nome / Razão social', daTxt(toma, 'xNome'), { flex: 4 }), daC('CNPJ / CPF', daDocDe(toma), { flex: 2 }), daC('Inscrição municipal', daTxt(toma, 'IM'), { flex: 1.5 }))}
+    ${daLinha(daC('Endereço', [daEndereco(endToma), daTxt(endToma, 'xBairro')].filter(Boolean).join(' - '), { flex: 4 }), daC('CEP', daCep(daTxt(endToma, 'CEP')), { flex: 1.5 }), daC('E-mail', daTxt(toma, 'email'), { flex: 2 }))}
+    ${daSecao('Serviço prestado')}
+    ${daLinha(daC('Código de tributação nacional', daTxt(serv, 'cTribNac'), { flex: 1.5 }), daC('Código de tributação municipal', daTxt(serv, 'cTribMun'), { flex: 1.5 }), daC('Local da prestação', daTxt(inf, 'xLocPrestacao'), { flex: 2 }))}
+    <div class="obs"><span class="r">Descrição do serviço</span>${daEsc(daTxt(serv, 'xDescServ'))}</div>
+    ${daSecao('Valores')}
+    ${daLinha(daC('Valor do serviço', daNum(daTxt(valoresDps, 'vServ')), { dir: true }), daC('Desconto incond.', daNum(daTxt(valoresDps, 'vDescIncond')), { dir: true }), daC('Base de cálculo', daNum(daTxt(valoresNf, 'vBC')), { dir: true }), daC('Alíquota ISS', daNum(daTxt(valoresNf, 'pAliqAplic') || daTxt(tribMun, 'pAliq')), { dir: true }), daC('Valor do ISS', daNum(daTxt(valoresNf, 'vISSQN')), { dir: true }), daC('Retenções', daNum(daTxt(valoresNf, 'vTotalRet')), { dir: true }), daC('Valor líquido', daNum(daTxt(valoresNf, 'vLiq')), { dir: true, destaque: true }))}
+    ${daSecao('Informações complementares')}
+    <div class="obs">${daEsc(daTxt(dps, 'xInfComp') || daTxt(serv, 'xInfComp'))}</div>
+    <div class="rodape">Gerado pelo Controle de Notas a partir do XML</div>
+  </div>`;
+  return daPagina(`DANFSe ${daTxt(inf, 'nNFSe')} - ${daTxt(emit, 'xNome')}`, corpo, extra);
+}
+
+// Devolve a página HTML do documento auxiliar, ou null se o XML não for de
+// um tipo conhecido (aí o "Visualizar" segue mostrando o arquivo como está).
+function gerarDocumentoAuxiliarHtml(textoXml, extra = {}) {
+  const doc = new DOMParser().parseFromString(textoXml, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) return null;
+  // CT-e primeiro: ele também tem grupos infNFe (as notas que transporta).
+  if (daEl(doc, 'infCte') && daEl(doc, 'ide')) return daMontarDacte(doc, extra);
+  if (daFilho(daEl(doc, 'infNFe'), 'ide')) return daMontarDanfe(doc, extra);
+  if (daEl(doc, 'resNFe')) return daMontarResumoNfe(doc, extra);
+  if (daEl(doc, 'infNFSe')) return daMontarDanfse(doc, extra);
+  return null;
+}
+
+function ehAnexoXml(anexo) {
+  return /\.xml$/i.test(anexo.nome_original || '') || /xml/i.test(anexo.mime_type || anexo.tipo || '');
 }
 
 // ID do controle de setInterval do polling do diálogo interno — guardado
