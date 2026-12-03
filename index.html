@@ -5942,6 +5942,7 @@ const DA_CSS = `
   table.itens td.n{text-align:right;white-space:nowrap}
   table.itens td.cen{text-align:center}
   table.itens .info-item{font-size:6.8px;color:#333;font-style:italic}
+  table.itens .info-item.ibs{font-style:normal;color:#0b4a8b}
   .obs{border:1px solid #000;padding:3px 5px;min-height:60px;font-size:8px;white-space:pre-wrap;word-break:break-word}
   .obs .r{display:block;font-size:6.2px;text-transform:uppercase;margin-bottom:2px}
   .dup{display:flex;flex-wrap:wrap;border:1px solid #000;padding:2px}
@@ -5982,12 +5983,34 @@ const DA_MOD_FRETE = {
   3: '3 - Próprio por conta do Remetente', 4: '4 - Próprio por conta do Destinatário', 9: '9 - Sem Ocorrência de Transporte',
 };
 
+// Reforma tributária (NT 2025.002): grupo IBSCBS do item/do CT-e. Devolve
+// os valores já lidos, ou null quando o XML não tem o grupo.
+function daLerIbsCbs(grupo) {
+  if (!grupo) return null;
+  const g = daEl(grupo, 'gIBSCBS');
+  const uf = daEl(g, 'gIBSUF'); const mun = daEl(g, 'gIBSMun'); const cbs = daEl(g, 'gCBS');
+  return {
+    cst: daTxt(grupo, 'CST'), cClassTrib: daTxt(grupo, 'cClassTrib'), vBC: daTxt(g, 'vBC'),
+    pIBSUF: daTxt(uf, 'pIBSUF'), vIBSUF: daTxt(uf, 'vIBSUF'), pIBSMun: daTxt(mun, 'pIBSMun'), vIBSMun: daTxt(mun, 'vIBSMun'),
+    vIBS: daTxt(g, 'vIBS'), pCBS: daTxt(cbs, 'pCBS'), vCBS: daTxt(cbs, 'vCBS'),
+  };
+}
+function daIbsCbsLinhaItem(t) {
+  if (!t) return '';
+  const partes = [`CST ${t.cst}`, t.cClassTrib && `cClassTrib ${t.cClassTrib}`, t.vBC && `BC R$ ${daNum(t.vBC)}`,
+    `IBS UF ${daNum(t.pIBSUF, 2)}% R$ ${daNum(t.vIBSUF)}`, `IBS Mun ${daNum(t.pIBSMun, 2)}% R$ ${daNum(t.vIBSMun)}`,
+    `CBS ${daNum(t.pCBS, 2)}% R$ ${daNum(t.vCBS)}`].filter(Boolean);
+  return `<div class="info-item ibs">IBS/CBS: ${daEsc(partes.join(' · '))}</div>`;
+}
+
 function daMontarDanfe(doc, extra) {
   const inf = daEl(doc, 'infNFe');
   const ide = daFilho(inf, 'ide');
   const emit = daFilho(inf, 'emit'); const enderEmit = daFilho(emit, 'enderEmit');
   const dest = daFilho(inf, 'dest'); const enderDest = daFilho(dest, 'enderDest');
-  const tot = daEl(daFilho(inf, 'total'), 'ICMSTot');
+  const totalGrupo = daFilho(inf, 'total');
+  const tot = daEl(totalGrupo, 'ICMSTot');
+  const ibsTot = daFilho(totalGrupo, 'IBSCBSTot'); const isTot = daFilho(totalGrupo, 'ISTot');
   const transp = daFilho(inf, 'transp'); const transporta = daFilho(transp, 'transporta');
   const vol = daFilho(transp, 'vol'); const veic = daFilho(transp, 'veicTransp');
   const cobr = daFilho(inf, 'cobr'); const fat = daFilho(cobr, 'fat');
@@ -6038,7 +6061,15 @@ function daMontarDanfe(doc, extra) {
   const imposto = `
   ${daSecao('Cálculo do imposto')}
   ${daLinha(daC('Base de cálc. do ICMS', daNum(daTxt(tot, 'vBC')), { dir: true }), daC('Valor do ICMS', daNum(daTxt(tot, 'vICMS')), { dir: true }), daC('Base de cálc. ICMS S.T.', daNum(daTxt(tot, 'vBCST')), { dir: true }), daC('Valor do ICMS subst.', daNum(daTxt(tot, 'vST')), { dir: true }), daC('V. imp. importação', daNum(daTxt(tot, 'vII')), { dir: true }), daC('V. tot. tributos', daNum(daTxt(tot, 'vTotTrib')), { dir: true }), daC('Valor total dos produtos', daNum(daTxt(tot, 'vProd')), { dir: true }))}
-  ${daLinha(daC('Valor do frete', daNum(daTxt(tot, 'vFrete')), { dir: true }), daC('Valor do seguro', daNum(daTxt(tot, 'vSeg')), { dir: true }), daC('Desconto', daNum(daTxt(tot, 'vDesc')), { dir: true }), daC('Outras despesas', daNum(daTxt(tot, 'vOutro')), { dir: true }), daC('Valor total do IPI', daNum(daTxt(tot, 'vIPI')), { dir: true }), daC('V. ICMS UF dest.', daNum(daTxt(tot, 'vICMSUFDest')), { dir: true }), daC('Valor total da nota', daNum(daTxt(tot, 'vNF')), { dir: true, destaque: true }))}`;
+  ${daLinha(daC('Valor do frete', daNum(daTxt(tot, 'vFrete')), { dir: true }), daC('Valor do seguro', daNum(daTxt(tot, 'vSeg')), { dir: true }), daC('Desconto', daNum(daTxt(tot, 'vDesc')), { dir: true }), daC('Outras despesas', daNum(daTxt(tot, 'vOutro')), { dir: true }), daC('Valor total do IPI', daNum(daTxt(tot, 'vIPI')), { dir: true }), daC('V. ICMS UF dest.', daNum(daTxt(tot, 'vICMSUFDest')), { dir: true }), daC('Valor total da nota', daNum(daTxt(tot, 'vNF')), { dir: true, destaque: !ibsTot }))}
+  ${ibsTot || isTot ? daLinha(
+    daC('Base de cálc. IBS/CBS', daNum(daTxt(ibsTot, 'vBCIBSCBS')), { dir: true }),
+    daC('Valor do IBS UF', daNum(daTxt(daEl(ibsTot, 'gIBSUF'), 'vIBSUF')), { dir: true }),
+    daC('Valor do IBS Mun.', daNum(daTxt(daEl(ibsTot, 'gIBSMun'), 'vIBSMun')), { dir: true }),
+    daC('Valor total do IBS', daNum(daTxt(daEl(ibsTot, 'gIBS'), 'vIBS')), { dir: true }),
+    daC('Valor total da CBS', daNum(daTxt(daEl(ibsTot, 'gCBS'), 'vCBS')), { dir: true }),
+    daC('Valor do imp. seletivo', daNum(daTxt(isTot, 'vIS')), { dir: true }),
+    daC('V. total NF c/ IBS/CBS/IS', daNum(daTxt(totalGrupo, 'vNFTot') || daTxt(tot, 'vNF')), { dir: true, destaque: true })) : ''}`;
 
   const transporte = `
   ${daSecao('Transportador / Volumes transportados')}
@@ -6053,9 +6084,11 @@ function daMontarDanfe(doc, extra) {
     const ipi = daEl(imp, 'IPITrib');
     const cst = icms ? `${daTxt(icms, 'orig')}${daTxt(icms, 'CST') || daTxt(icms, 'CSOSN')}` : '';
     const infItem = daTxt(det, 'infAdProd');
+    const ibsItem = daIbsCbsLinhaItem(daLerIbsCbs(daFilho(imp, 'IBSCBS')));
+    const isItem = daFilho(imp, 'IS') ? `<div class="info-item ibs">Imposto seletivo: CST ${daEsc(daTxt(daFilho(imp, 'IS'), 'CSTIS'))} · ${daEsc(daNum(daTxt(daFilho(imp, 'IS'), 'pIS'), 2))}% R$ ${daEsc(daNum(daTxt(daFilho(imp, 'IS'), 'vIS')))}</div>` : '';
     return `<tr>
       <td>${daEsc(daTxt(prod, 'cProd'))}</td>
-      <td>${daEsc(daTxt(prod, 'xProd'))}${infItem ? `<div class="info-item">${daEsc(infItem)}</div>` : ''}</td>
+      <td>${daEsc(daTxt(prod, 'xProd'))}${infItem ? `<div class="info-item">${daEsc(infItem)}</div>` : ''}${ibsItem}${isItem}</td>
       <td class="cen">${daEsc(daTxt(prod, 'NCM'))}</td>
       <td class="cen">${daEsc(cst)}</td>
       <td class="cen">${daEsc(daTxt(prod, 'CFOP'))}</td>
@@ -6137,7 +6170,9 @@ function daMontarDacte(doc, extra) {
   const emit = daFilho(inf, 'emit'); const enderEmit = daFilho(emit, 'enderEmit');
   const rem = daFilho(inf, 'rem'); const exped = daFilho(inf, 'exped'); const receb = daFilho(inf, 'receb'); const dest = daFilho(inf, 'dest');
   const vPrest = daFilho(inf, 'vPrest');
-  const icmsGrupo = daEl(daFilho(inf, 'imp'), 'ICMS'); const icms = icmsGrupo ? icmsGrupo.firstElementChild : null;
+  const impCte = daFilho(inf, 'imp');
+  const icmsGrupo = daFilho(impCte, 'ICMS'); const icms = icmsGrupo ? icmsGrupo.firstElementChild : null;
+  const ibsCte = daLerIbsCbs(daFilho(impCte, 'IBSCBS'));
   const norm = daFilho(inf, 'infCTeNorm'); const carga = daFilho(norm, 'infCarga');
   const prot = daEl(doc, 'infProt');
   const chave = (inf.getAttribute('Id') || '').replace(/\D/g, '') || daTxt(prot, 'chCTe');
@@ -6184,7 +6219,15 @@ function daMontarDacte(doc, extra) {
   ${daSecao('Componentes do valor da prestação do serviço')}
   ${daLinha(...(comps.length ? comps.map((c) => daC(daTxt(c, 'xNome'), daNum(daTxt(c, 'vComp')), { dir: true })) : [daC('Componentes', '—')]), daC('Valor total do serviço', daNum(daTxt(vPrest, 'vTPrest')), { dir: true, destaque: true }), daC('Valor a receber', daNum(daTxt(vPrest, 'vRec')), { dir: true, destaque: true }))}
   ${daSecao('Informações relativas ao imposto')}
-  ${daLinha(daC('Situação tributária', daTxt(icms, 'CST') || (icms ? icms.localName : '')), daC('Base de cálculo', daNum(daTxt(icms, 'vBC')), { dir: true }), daC('Alíq. ICMS', daNum(daTxt(icms, 'pICMS')), { dir: true }), daC('Valor do ICMS', daNum(daTxt(icms, 'vICMS')), { dir: true }), daC('% Red. BC', daNum(daTxt(icms, 'pRedBC')), { dir: true }))}`;
+  ${daLinha(daC('Situação tributária', daTxt(icms, 'CST') || (icms ? icms.localName : '')), daC('Base de cálculo', daNum(daTxt(icms, 'vBC')), { dir: true }), daC('Alíq. ICMS', daNum(daTxt(icms, 'pICMS')), { dir: true }), daC('Valor do ICMS', daNum(daTxt(icms, 'vICMS')), { dir: true }), daC('% Red. BC', daNum(daTxt(icms, 'pRedBC')), { dir: true }))}
+  ${ibsCte ? daLinha(
+    daC('CST / cClassTrib IBS/CBS', `${ibsCte.cst} / ${ibsCte.cClassTrib}`),
+    daC('Base de cálc. IBS/CBS', daNum(ibsCte.vBC), { dir: true }),
+    daC(`IBS UF (${daNum(ibsCte.pIBSUF, 2)}%)`, daNum(ibsCte.vIBSUF), { dir: true }),
+    daC(`IBS Mun. (${daNum(ibsCte.pIBSMun, 2)}%)`, daNum(ibsCte.vIBSMun), { dir: true }),
+    daC('Valor total do IBS', daNum(ibsCte.vIBS), { dir: true }),
+    daC(`CBS (${daNum(ibsCte.pCBS, 2)}%)`, daNum(ibsCte.vCBS), { dir: true }),
+    daC('V. total do DF-e', daNum(daTxt(impCte, 'vTotDFe') || daTxt(vPrest, 'vTPrest')), { dir: true, destaque: true })) : ''}`;
 
   const docsNfe = daTodos(daFilho(norm, 'infDoc'), 'infNFe').map((n) => daTxt(n, 'chave')).filter(Boolean);
   const documentos = docsNfe.length ? `
@@ -6200,6 +6243,23 @@ function daMontarDacte(doc, extra) {
     <div class="rodape">Gerado pelo Controle de Notas a partir do XML · ${daEsc(prot ? `${daTxt(prot, 'cStat')} - ${daTxt(prot, 'xMotivo')}` : 'XML sem protocolo')}</div>
   </div>`;
   return daPagina(`DACTE ${daTxt(ide, 'nCT')} - ${daTxt(emit, 'xNome')}`, corpo, extra);
+}
+
+// NFS-e nacional: os grupos IBSCBS (da DPS e da NFS-e) ainda variam entre
+// versões do leiaute, então aqui só aparecem os campos que o XML trouxer.
+function daNfseIbsCbs(inf) {
+  const grupos = daTodos(inf, 'IBSCBS');
+  if (!grupos.length) return '';
+  const rotulos = [['CST', 'CST IBS/CBS', false], ['cClassTrib', 'cClassTrib', false], ['vBC', 'Base de cálc. IBS/CBS', true],
+    ['pIBSUF', 'Alíq. IBS UF (%)', true], ['vIBSUF', 'Valor IBS UF', true], ['pIBSMun', 'Alíq. IBS Mun. (%)', true],
+    ['vIBSMun', 'Valor IBS Mun.', true], ['vIBSTot', 'Valor total IBS', true], ['pCBS', 'Alíq. CBS (%)', true],
+    ['vCBS', 'Valor CBS', true], ['vTotNF', 'V. total NF c/ IBS/CBS', true]];
+  const campos = [];
+  for (const [tag, rotulo, numero] of rotulos) {
+    const v = grupos.map((g) => daTxt(g, tag)).find(Boolean);
+    if (v) campos.push(daC(rotulo, numero ? daNum(v) : v, { dir: numero }));
+  }
+  return campos.length ? `${daSecao('IBS / CBS (reforma tributária)')}${daLinha(...campos)}` : '';
 }
 
 // NFS-e do padrão nacional (infNFSe + DPS).
@@ -6238,6 +6298,7 @@ function daMontarDanfse(doc, extra) {
     <div class="obs"><span class="r">Descrição do serviço</span>${daEsc(daTxt(serv, 'xDescServ'))}</div>
     ${daSecao('Valores')}
     ${daLinha(daC('Valor do serviço', daNum(daTxt(valoresDps, 'vServ')), { dir: true }), daC('Desconto incond.', daNum(daTxt(valoresDps, 'vDescIncond')), { dir: true }), daC('Base de cálculo', daNum(daTxt(valoresNf, 'vBC')), { dir: true }), daC('Alíquota ISS', daNum(daTxt(valoresNf, 'pAliqAplic') || daTxt(tribMun, 'pAliq')), { dir: true }), daC('Valor do ISS', daNum(daTxt(valoresNf, 'vISSQN')), { dir: true }), daC('Retenções', daNum(daTxt(valoresNf, 'vTotalRet')), { dir: true }), daC('Valor líquido', daNum(daTxt(valoresNf, 'vLiq')), { dir: true, destaque: true }))}
+    ${daNfseIbsCbs(inf)}
     ${daSecao('Informações complementares')}
     <div class="obs">${daEsc(daTxt(dps, 'xInfComp') || daTxt(serv, 'xInfComp'))}</div>
     <div class="rodape">Gerado pelo Controle de Notas a partir do XML</div>
