@@ -3278,6 +3278,7 @@ const PERMISSOES = [
   { chave: 'gerenciar_obras', rotulo: 'Cadastrar e editar obras', desc: 'Aba "Obras".', niveis: AMBOS },
   { chave: 'ver_usuarios', rotulo: 'Ver a equipe', desc: 'Aba "Usuários" (só consulta — editar usuários é do Administrador).', niveis: AMBOS },
   { chave: 'ver_auditoria', rotulo: 'Ver auditoria', desc: 'Aba "Auditoria".', niveis: AMBOS },
+  { chave: 'ver_validador', rotulo: 'Acessar o Validador NF', desc: 'Aba "Validador NF" (só as empresas/obras liberadas para o usuário na tela Usuários).', niveis: AMBOS },
 ];
 const NIVEL_LABELS = { admin: 'Administrador', supervisor: 'Supervisor', operador: 'Operador' };
 function permissoesDoNivel(nivel) {
@@ -3649,6 +3650,7 @@ function afterLogin(user) {
   document.getElementById('tabUsuarios').classList.toggle('hidden', !(isAdmin || pode('ver_usuarios')));
   document.getElementById('tabPerfis').classList.toggle('hidden', !isAdmin);
   document.getElementById('tabAuditoria').classList.toggle('hidden', !pode('ver_auditoria'));
+  document.getElementById('tabValidador').classList.toggle('hidden', !pode('ver_validador'));
   document.getElementById('distribuicaoPanel').classList.add('hidden');
   document.getElementById('atribuicaoLotePanel').classList.add('hidden');
   document.getElementById('importarSiengePanel').classList.toggle('hidden', !pode('importar'));
@@ -3720,6 +3722,7 @@ function atualizarTrilha(view) {
   el.append(link, sep, atual);
 }
 function switchView(view) {
+  if (view === 'validador' && !pode('ver_validador')) view = 'quadro';
   atualizarTrilha(view);
   document.querySelectorAll('nav.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('main .view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));

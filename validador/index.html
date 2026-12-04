@@ -1779,6 +1779,8 @@ async function conectar(){
     $('#bEntrar').hidden=true;
     const {data:p,error}=await sbc.from('profiles').select('id,name,role,coluna,active').eq('id',session.user.id).maybeSingle();
     if(error||!p||!p.active||p.role==='pendente'){ conn('Seu usuário não está liberado no Controle de Notas','off'); return; }
+    // Permissão "Acessar o Validador NF" do perfil (SQL 20261204_permissao_validador_nf.sql); o banco também barra.
+    if(p.role!=='admin'){ const {data:okV,error:eV}=await sbc.rpc('tem_permissao',{p_chave:'ver_validador'}); if(!eV&&okV===false){ conn('Seu perfil não tem acesso ao Validador NF — fale com o administrador','off'); return; } }
     EU=p; await carregarAcesso(); conn('● '+p.name+acessoTexto(),'ok');
     $('#acoes').hidden=false; $('#bCriar').hidden=!(p.role==='admin'||p.role==='supervisor');
     if(!ROWS.length)await carregarBase();
