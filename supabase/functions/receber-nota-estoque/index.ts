@@ -1,6 +1,8 @@
 // API: o sistema de Estoque (almoxarifado) avisa que recebeu uma nota fiscal.
 // Se a nota já existe no Controle de Notas, só vincula (e completa campos vazios); senão cria em "Entradas" com origem "estoque".
 // { acao: "obras" }  devolve as obras ativas do Controle, para o estoque escolher a obra da nota.
+// { acao: "criar_obra", nome, codigo? }  cadastra no Controle uma obra que só existe no estoque (ou devolve a que já
+//                     existe com o mesmo nome). Só administrador, encarregado, almoxarifado ou compras do estoque.
 // { acao: "anexo" }  anexa um arquivo (boleto, CT-e...) a uma nota que veio do estoque.
 // Autenticação: o token de login do usuário no Supabase do ESTOQUE (outro projeto), conferido
 // na API de auth do estoque; o usuário precisa estar ativo lá. Não há senha fixa no código do front.
@@ -46,7 +48,7 @@ Deno.serve(async (req) => {
   if (!uRes.ok) return json({ error: "Login do estoque inválido ou expirado." }, 401);
   const user = await uRes.json();
   // 2) perfil precisa estar ativo no estoque
-  const pRes = await fetch(`${ESTOQUE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}&select=nome,email,ativo`, {
+  const pRes = await fetch(`${ESTOQUE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}&select=nome,email,ativo,papel,setor`, {
     headers: { apikey: ESTOQUE_ANON, Authorization: `Bearer ${token}` },
   });
   const perfis = pRes.ok ? await pRes.json() : [];
@@ -62,6 +64,27 @@ Deno.serve(async (req) => {
     const { data: obras, error } = await admin.from("obras").select("id,codigo,nome,obra_cnpjs(cnpj)").eq("active", true).order("nome");
     if (error) return falha("obras", error);
     return json({ obras: (obras || []).map((o: any) => ({ id: o.id, codigo: o.codigo, nome: o.nome, cnpjs: (o.obra_cnpjs || []).map((c: any) => c.cnpj) })) });
+  }
+
+  if (body.acao === "criar_obra") {
+    const podeCriar = ["admin", "encarregado"].includes(String(perfil.papel)) || ["almoxarifado", "compras"].includes(String(perfil.setor));
+    if (!podeCriar) return json({ error: "Seu usuário do estoque não pode cadastrar obra no Controle de Notas. Peça ao administrador." }, 403);
+    const nome = (txt(body.nome, 200) || "").replace(/\s+/g, " ");
+    const codigo = txt(body.codigo, 40);
+    if (nome.length < 3) return json({ error: "Nome da obra inválido." }, 400);
+    // mesmo nome (sem diferenciar maiúsculas/acentos/espaços): usa a que já existe
+    const norm = (v: unknown) => String(v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+    const { data: todas, error: eL } = await admin.from("obras").select("id,codigo,nome,active");
+    if (eL) return falha("criar_obra (lista)", eL);
+    const igual = (todas || []).find((o: any) => norm(o.nome) === norm(nome) || (o.codigo && norm(o.codigo + " - " + o.nome) === norm(nome)));
+    if (igual) {
+      if (!igual.active) return json({ error: `A obra "${igual.nome}" existe no Controle de Notas, mas está inativa. Reative-a lá (Obras).` }, 409);
+      return json({ obra: { id: igual.id, codigo: igual.codigo, nome: igual.nome, cnpjs: [] }, existente: true });
+    }
+    const { data: nova, error: eI } = await admin.from("obras").insert({ nome, codigo }).select("id,codigo,nome").single();
+    if (eI) return falha("criar_obra", eI);
+    console.log("obra criada pelo estoque", nova.id, nome, "por", usuario);
+    return json({ obra: { id: nova.id, codigo: nova.codigo, nome: nova.nome, cnpjs: [] }, criada: true });
   }
 
   if (body.acao === "anexo") {
