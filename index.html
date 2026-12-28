@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <!-- capivara-biometria:inicio -->
-<script data-sessao="sb-kygainafarusnsstvvhc-auth-token" data-projeto="https://kygainafarusnsstvvhc.supabase.co" data-apikey="sb_publishable_rpMqd16T_46CPrBrOeYldw_6DCwYx8v">
+<script data-sessao="sb-notas-auth-token" data-projeto="https://qjmqburjyqlgwjihvlgp.supabase.co" data-apikey="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFqbXFidXJqeXFsZ3dqaWh2bGdwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg4NzU0NzIsImV4cCI6MjEwNDQ1MTQ3Mn0.cOdmVw3W0HCilACqZIVFMCwsr6zxA0g_3CreKIuk9kw">
 /* Capivara · entrar e desbloquear com digital ou rosto (biometria do próprio aparelho, via WebAuthn).
  *
  * Fonte única. Este mesmo código vai embutido (entre os comentários
@@ -2174,14 +2174,17 @@ input[type=checkbox]:focus-visible{outline:2px solid #22A35A;outline-offset:2px}
      SUPABASE_ANON_KEY -> "anon public" key
    Veja o guia SETUP_SUPABASE.md para o passo a passo completo.
    ========================================================================= */
-const SUPABASE_URL = 'https://kygainafarusnsstvvhc.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_rpMqd16T_46CPrBrOeYldw_6DCwYx8v';
+const SUPABASE_URL = 'https://qjmqburjyqlgwjihvlgp.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFqbXFidXJqeXFsZ3dqaWh2bGdwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg4NzU0NzIsImV4cCI6MjEwNDQ1MTQ3Mn0.cOdmVw3W0HCilACqZIVFMCwsr6zxA0g_3CreKIuk9kw';
 
 const SUPABASE_CONFIGURADO = !!(SUPABASE_URL && SUPABASE_ANON_KEY
   && !SUPABASE_URL.includes('COLOQUE_AQUI') && !SUPABASE_ANON_KEY.includes('COLOQUE_AQUI'));
 
 const supabaseClient = SUPABASE_CONFIGURADO
-  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    db: { schema: 'controle_notas' },               // área própria dentro do projeto Estoque
+    auth: { storageKey: 'sb-notas-auth-token' },    // o validador/index.html usa a mesma
+  })
   : null;
 
 /* =========================================================================
@@ -2191,7 +2194,7 @@ const supabaseClient = SUPABASE_CONFIGURADO
    não guarda nenhuma regra de permissão por conta própria — o banco é
    quem decide, e qualquer tentativa de burlar pelo DevTools é barrada lá.
    ========================================================================= */
-const ANEXO_BUCKET = 'anexos';
+const ANEXO_BUCKET = 'notas-anexos';
 
 const COLUNAS_DISTRIBUIVEIS = ['lancamento', 'financeiro_cx', 'pendencias'];
 const COLUNA_LABELS_DB = {
@@ -2223,27 +2226,20 @@ async function loginComSupabaseAuth(email, password) {
 
   let { data: perfil, error: perfilError } = await supabaseClient
     .from('profiles').select('id,name,email,role,coluna,active,perfil_id').eq('id', uid).maybeSingle();
-  if (perfilError) { await supabaseClient.auth.signOut(); throw new Error('Não foi possível carregar seu perfil: ' + perfilError.message); }
+  if (perfilError) { await supabaseClient.auth.signOut({ scope: 'local' }); throw new Error('Não foi possível carregar seu perfil: ' + perfilError.message); }
 
   if (!perfil) {
-    // Bootstrap: se o projeto Supabase é novo (tabela profiles ainda vazia),
-    // a primeira pessoa a logar vira administradora automaticamente.
-    const { count } = await supabaseClient.from('profiles').select('id', { count: 'exact', head: true });
-    if (count === 0) {
-      const { data: novoPerfil, error: insErr } = await supabaseClient.from('profiles').insert({
-        id: uid, name: emailNorm.split('@')[0], email: emailNorm, role: 'admin', coluna: null, active: true,
-      }).select('id,name,email,role,coluna,active').single();
-      if (insErr) { await supabaseClient.auth.signOut(); throw new Error('Não foi possível criar o primeiro administrador: ' + insErr.message); }
-      perfil = novoPerfil;
-    } else {
-      await supabaseClient.auth.signOut();
-      throw new Error('Seu cadastro foi recebido e está aguardando o administrador liberar o acesso.');
-    }
+    // Login que já existe em outro sistema do mesmo projeto (Estoque, Painel...) e ainda não tem cadastro
+    // aqui: registra o pedido de acesso (perfil pendente) e espera o administrador liberar.
+    const { error: pedidoErr } = await supabaseClient.rpc('pedir_acesso');
+    await supabaseClient.auth.signOut({ scope: 'local' });
+    if (pedidoErr) throw new Error('Não foi possível registrar seu pedido de acesso: ' + pedidoErr.message);
+    throw new Error('Seu pedido de acesso foi registrado e está aguardando o administrador liberar.');
   } else if (perfil.role === 'pendente') {
-    await supabaseClient.auth.signOut();
+    await supabaseClient.auth.signOut({ scope: 'local' });
     throw new Error('Seu cadastro foi recebido e está aguardando o administrador liberar o acesso e definir sua permissão.');
   } else if (!perfil.active) {
-    await supabaseClient.auth.signOut();
+    await supabaseClient.auth.signOut({ scope: 'local' });
     throw new Error('Seu usuário está desativado neste sistema. Fale com o administrador.');
   }
 
@@ -2252,7 +2248,7 @@ async function loginComSupabaseAuth(email, password) {
 }
 
 async function logoutSupabaseAuth() {
-  await supabaseClient.auth.signOut();
+  await supabaseClient.auth.signOut({ scope: 'local' });
 }
 
 async function alterarSenhaPropria(currentPassword, newPassword) {
@@ -9348,14 +9344,14 @@ function openCriarContaModal() {
     try {
       const { data, error } = await supabaseClient.auth.signUp({
         email, password: senha,
-        options: { data: { name: nome }, emailRedirectTo: location.origin + location.pathname },
+        options: { data: { name: nome, app: 'notas' }, emailRedirectTo: location.origin + location.pathname },
       });
       if (error) throw error;
       // Quando o e-mail já existe, o Supabase não dá erro (por segurança) e devolve um usuário sem identidades.
       if (data && data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-        throw new Error('Este e-mail já tem cadastro. Use "Esqueci minha senha" se não lembrar a senha.');
+        throw new Error('Este e-mail já tem login no Estoque, Painel ou aqui. Entre com a mesma senha para pedir o acesso, ou use "Esqueci minha senha".');
       }
-      if (data && data.session) await supabaseClient.auth.signOut(); // não entra: aguarda liberação
+      if (data && data.session) await supabaseClient.auth.signOut({ scope: 'local' }); // não entra: aguarda liberação
       okEl.textContent = data && data.session
         ? 'Conta criada! Agora é só aguardar o administrador liberar o seu acesso.'
         : 'Conta criada! Confirme o seu e-mail pelo link que enviamos e aguarde o administrador liberar o seu acesso.';
@@ -9455,13 +9451,13 @@ document.addEventListener('DOMContentLoaded', () => {
      Quem fecha o navegador e volta depois de 10 minutos também é desconectado ao abrir. -->
 <script>
 (function(){
-  var PROJETO = 'kygainafarusnsstvvhc';                          // projeto Supabase deste app
+  var PROJETO = 'qjmqburjyqlgwjihvlgp';                          // projeto Supabase deste app
   function cliente(){ return (typeof supabaseClient !== 'undefined' ? supabaseClient : null); }
   function sairDoApp(){ return onLogout(); }              // o mesmo "Sair" do app
 
   var LIMITE = 10 * 60 * 1000, AVISO = 60 * 1000;
-  var CHAVE_SESSAO = 'sb-' + PROJETO + '-auth-token';
-  var CHAVE_USO = 'capivara_ultimo_uso_' + PROJETO;
+  var CHAVE_SESSAO = 'sb-notas-auth-token';             // sessão só deste app (o projeto é dividido com Estoque e Painel)
+  var CHAVE_USO = 'capivara_ultimo_uso_notas';
   var CHAVE_MSG = 'capivara_saiu_inatividade';
   var memoria = 0, gravadoEm = 0, saindo = false, caixa = null;
 

@@ -10,7 +10,7 @@
 //                                  grava em nome do usuário que ligou a busca automática
 //
 // SQL: supabase/migrations/20261202_importar_ambiente_nacional.sql (tabelas dfe_*, RPCs).
-// Publicada no projeto Supabase kygainafarusnsstvvhc com verify_jwt = false: o agendamento não tem
+// Publicada no projeto Supabase qjmqburjyqlgwjihvlgp (Estoque, schema controle_notas) com verify_jwt = false: o agendamento não tem
 // login; o token do usuário é conferido aqui.
 // NF-e e CT-e usam um cliente TLS próprio (tls.ts): a SEFAZ pede o certificado por renegociação TLS e
 // não aceita as cifras do TLS do runtime. Secret opcional: DFE_CA_PEM (raízes extras, em PEM).
@@ -22,7 +22,7 @@ import { type Documento, interpretarCTe, interpretarNFe, interpretarNFSe } from 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const ANEXO_BUCKET = "anexos";
+const ANEXO_BUCKET = "notas-anexos";
 const TEMPO_MAXIMO_MS = 110_000;   // para de abrir consultas novas depois disso (limite da Edge Function)
 const LOTES_POR_CONSULTA = 40;      // no máximo 40 × 50 documentos por empresa/ambiente em cada execução
 // A Edge Function tem só ~2 s de CPU por execução: ler (descompactar e interpretar) cada documento custa
@@ -49,7 +49,7 @@ class ErroUsuario extends Error {}
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "Use POST." }, 405);
-  const admin = createClient(SUPABASE_URL, SERVICE, { auth: { persistSession: false } });
+  const admin = createClient(SUPABASE_URL, SERVICE, { db: { schema: "controle_notas" }, auth: { persistSession: false } });
 
   let body: Record<string, unknown>;
   try { body = await req.json(); } catch { return json({ error: "JSON inválido." }, 400); }
@@ -80,6 +80,7 @@ Deno.serve(async (req) => {
     const { data: perfil } = await admin.from("profiles").select("id, name, role, active").eq("id", u.user.id).single();
     if (!perfil?.active) return json({ error: "Usuário inativo." }, 403);
     const usuario = createClient(SUPABASE_URL, ANON, {
+      db: { schema: "controle_notas" },
       auth: { persistSession: false },
       global: { headers: { Authorization: `Bearer ${token}` } },
     });

@@ -4,16 +4,16 @@
 // { acao: "criar_obra", nome, codigo? }  cadastra no Controle uma obra que só existe no estoque (ou devolve a que já
 //                     existe com o mesmo nome). Só administrador, encarregado, almoxarifado ou compras do estoque.
 // { acao: "anexo" }  anexa um arquivo (boleto, CT-e...) a uma nota que veio do estoque.
-// Autenticação: o token de login do usuário no Supabase do ESTOQUE (outro projeto), conferido
+// Autenticação: o token de login do usuário no Supabase do Estoque, conferido
 // na API de auth do estoque; o usuário precisa estar ativo lá. Não há senha fixa no código do front.
-// verify_jwt fica desligado de propósito: o token é do outro projeto e é conferido aqui.
-// Publicada no projeto Supabase kygainafarusnsstvvhc (verify_jwt = false).
+// verify_jwt fica desligado de propósito: o token é conferido aqui.
+// Publicada no projeto Supabase qjmqburjyqlgwjihvlgp (Estoque; verify_jwt = false). Tabelas no schema controle_notas.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const ESTOQUE_URL = "https://qjmqburjyqlgwjihvlgp.supabase.co";
 // chave pública (anon) do projeto do estoque — a mesma que já está no index.html dele
 const ESTOQUE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFqbXFidXJqeXFsZ3dqaWh2bGdwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg4NzU0NzIsImV4cCI6MjEwNDQ1MTQ3Mn0.cOdmVw3W0HCilACqZIVFMCwsr6zxA0g_3CreKIuk9kw";
-const ANEXO_BUCKET = "anexos";
+const ANEXO_BUCKET = "notas-anexos";
 const ANEXO_MAX = 15 * 1024 * 1024; // mesmo limite do Controle de Notas
 // só estes tipos podem ser anexados; o tipo gravado vem da extensão, não do que o navegador informou
 const ANEXO_TIPOS: Record<string, string> = {
@@ -58,7 +58,7 @@ Deno.serve(async (req) => {
 
   let body: Record<string, unknown>;
   try { body = await req.json(); } catch { return json({ error: "JSON inválido." }, 400); }
-  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { db: { schema: "controle_notas" }, auth: { persistSession: false } });
 
   if (body.acao === "obras") {
     const { data: obras, error } = await admin.from("obras").select("id,codigo,nome,obra_cnpjs(cnpj)").eq("active", true).order("nome");

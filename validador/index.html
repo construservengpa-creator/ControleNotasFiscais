@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- capivara-biometria:inicio -->
-<script data-sessao="sb-kygainafarusnsstvvhc-auth-token" data-projeto="https://kygainafarusnsstvvhc.supabase.co" data-apikey="sb_publishable_rpMqd16T_46CPrBrOeYldw_6DCwYx8v">
+<script data-sessao="sb-notas-auth-token" data-projeto="https://qjmqburjyqlgwjihvlgp.supabase.co" data-apikey="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFqbXFidXJqeXFsZ3dqaWh2bGdwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg4NzU0NzIsImV4cCI6MjEwNDQ1MTQ3Mn0.cOdmVw3W0HCilACqZIVFMCwsr6zxA0g_3CreKIuk9kw">
 /* Capivara · entrar e desbloquear com digital ou rosto (biometria do próprio aparelho, via WebAuthn).
  *
  * Fonte única. Este mesmo código vai embutido (entre os comentários
@@ -1743,11 +1743,11 @@ function exportar(){
      (nota_comentarios) — o aviso direcionado aparece no 💬 de quem recebe, como qualquer mensagem do quadro;
    - admin/supervisor podem criar os cards que faltam em "Importadas SIENGE" (mesma rotina da Importação SIENGE).
    Tudo passa pelas permissões do banco (RLS): cada um vê e altera só o que já podia no quadro. */
-const SUPABASE_URL='https://kygainafarusnsstvvhc.supabase.co';
-const SUPABASE_ANON_KEY='sb_publishable_rpMqd16T_46CPrBrOeYldw_6DCwYx8v';
+const SUPABASE_URL='https://qjmqburjyqlgwjihvlgp.supabase.co';
+const SUPABASE_ANON_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFqbXFidXJqeXFsZ3dqaWh2bGdwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg4NzU0NzIsImV4cCI6MjEwNDQ1MTQ3Mn0.cOdmVw3W0HCilACqZIVFMCwsr6zxA0g_3CreKIuk9kw';
 const ARQUIVO_LOCAL=location.protocol==='file:';
 const sbc=window.supabase&&!(window.parent&&window.parent!==window&&(()=>{ try{ return window.parent.location.origin!==location.origin; }catch(e){ return true; } })())
-  ?window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,ARQUIVO_LOCAL?{auth:{storage:window.sessionStorage,storageKey:'validador-nf-local'}}:undefined):null;
+  ?window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{db:{schema:'controle_notas'},auth:ARQUIVO_LOCAL?{storage:window.sessionStorage,storageKey:'validador-nf-local'}:{storageKey:'sb-notas-auth-token'}}):null;
 const COLUNAS_CARD=[['importadas_sienge','Importadas SIENGE'],['entradas','Entradas'],['lancamento','Lançamento'],['financeiro_cx','Financeiro/CX'],['pendencias','Pendências'],['concluido','Finalização']];
 const COL_LABEL=Object.fromEntries(COLUNAS_CARD);
 const CARD_SEL='id,numero,fornecedor,status,assigned_to,chave_acesso,numero_titulo,obra_id,created_by';
