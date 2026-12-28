@@ -2678,6 +2678,18 @@ async function apiGet(path) {
     };
   }
 
+  // Só as notas alteradas a partir de "desde" (ou criadas depois de "aposId") e, se pedido, a contagem de anexos
+  // de todas: é o que a atualização automática do Quadro usa para não baixar a lista inteira a cada mudança.
+  if (pathname === '/api/notas/mudancas') {
+    const desde = query.get('desde'); const aposId = Number(query.get('aposId')) || 0;
+    const [data, anexos] = await Promise.all([
+      buscarTodasPaginas(() => supabaseClient.from('notas').select('*')
+        .or(`updated_at.gte."${desde}",id.gt.${aposId}`).order('id', { ascending: false })),
+      query.get('anexos') ? buscarTodasPaginas(() => supabaseClient.from('anexos').select('nota_id,categoria').order('id')) : null,
+    ]);
+    return { notas: await shapeNotas(data), anexos };
+  }
+
   if (pathname === '/api/notas') {
     // O Supabase devolve no máximo 1000 linhas por consulta: sem paginar, as
     // notas mais antigas (além das 1000 mais recentes) sumiam do Quadro.
@@ -3756,8 +3768,8 @@ window.addEventListener('message', (ev) => {
    outra pessoa já tinha movido ou concluído. Agora, com o Quadro visível:
    - a cada 30s (e ao voltar para a aba/janela) consulta o "sinal de mudança"
      (/api/notas/sinal — 3 consultas mínimas);
-   - só quando o sinal muda busca as notas de novo e redesenha os cards,
-     mantendo seleção e rolagem;
+   - só quando o sinal muda busca as notas que mudaram (/api/notas/mudancas; a lista
+     inteira só se algo não bater) e redesenha os cards, mantendo seleção e rolagem;
    - não redesenha enquanto o usuário arrasta um card ou está com um campo do
      Quadro aberto (tenta de novo em 5s). */
 const BOARD_AUTO_MS = 30000;        // intervalo entre verificações
@@ -3770,6 +3782,7 @@ let BOARD_AUTO_OCUPADO = false;
 let BOARD_SEQ = 0;                  // aumenta a cada carregamento completo (loadBoard)
 let BOARD_BASE = null;              // { total, maiorId, ultimaAlteracao } das notas carregadas por último
 let BOARD_SINAL_OK = null;          // último sinal já refletido na tela (null logo após um loadBoard)
+let BOARD_CARGA_COMPLETA = 0;       // horário da última carga completa das notas
 let BOARD_ULTIMA_VERIFICACAO = 0;
 let ULTIMA_INTERACAO = 0;
 
@@ -3784,6 +3797,7 @@ function registrarBaseDoQuadro(notas) {
   }
   BOARD_BASE = { total: notas.length, maiorId, ultimaAlteracao };
   BOARD_SINAL_OK = null;
+  BOARD_CARGA_COMPLETA = Date.now();
   BOARD_ULTIMA_VERIFICACAO = Date.now();
 }
 
@@ -3810,6 +3824,28 @@ function renderBoardMantendoRolagem() {
   board.scrollLeft = esquerda;
 }
 
+// Lista atual do Quadro com as mudanças aplicadas, baixando só o que mudou. Devolve null (= baixar tudo) quando não
+// dá para garantir o resultado: sem base, última carga completa há mais de 30 min ou total diferente do que o banco
+// informa (nota excluída, acesso alterado...).
+async function mudancasDoQuadro(sinal) {
+  if (!BOARD_BASE || !BOARD_BASE.ultimaAlteracao || !BOARD_BASE.maiorId || Date.now() - BOARD_CARGA_COMPLETA > 30 * 60000) {
+    BOARD_CARGA_COMPLETA = Date.now();
+    return null;
+  }
+  // 2 min de folga: uma gravação demorada pode aparecer com horário um pouco anterior.
+  const desde = new Date(new Date(BOARD_BASE.ultimaAlteracao).getTime() - 120000).toISOString();
+  const { notas, anexos } = await api.get(`/api/notas/mudancas?desde=${encodeURIComponent(desde)}&aposId=${BOARD_BASE.maiorId}&anexos=1`);
+  const mapa = new Map(NOTAS_CACHE.map((n) => [n.id, n]));
+  notas.forEach((n) => mapa.set(n.id, n));
+  if (mapa.size !== sinal.total || anexos.length !== sinal.anexos) { BOARD_CARGA_COMPLETA = Date.now(); return null; }
+  const cont = {};
+  anexos.forEach((a) => { const c = cont[a.nota_id] = cont[a.nota_id] || [0, 0]; c[a.categoria === 'frete' ? 1 : 0]++; });
+  return [...mapa.values()].map((n) => {
+    const [nota, frete] = cont[n.id] || [0, 0];
+    return n.anexosCount === nota && n.anexosFreteCount === frete ? n : { ...n, anexosCount: nota, anexosFreteCount: frete };
+  }).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.id - a.id));
+}
+
 async function verificarAtualizacaoDoQuadro() {
   if (!CURRENT_USER || document.hidden || BOARD_AUTO_OCUPADO) return;
   const ativa = document.querySelector('main .view.active');
@@ -3829,7 +3865,7 @@ async function verificarAtualizacaoDoQuadro() {
       BOARD_SINAL_OK = chave; // primeira verificação após um carregamento, e nada mudou desde então
       return;
     }
-    const { notas } = await api.get('/api/notas');
+    const notas = await mudancasDoQuadro(sinal) || (await api.get('/api/notas')).notas;
     if (seq !== BOARD_SEQ) return;
     // Começou a mexer no Quadro durante a busca: não troca os cards sob o cursor; tenta de novo em seguida.
     if (quadroEmUso()) { adiarVerificacaoDoQuadro(); return; }
@@ -3844,6 +3880,7 @@ async function verificarAtualizacaoDoQuadro() {
     // Guarda o sinal lido ANTES das notas: se algo mudou entre as duas buscas,
     // a próxima verificação percebe a diferença e recarrega de novo.
     BOARD_SINAL_OK = chave;
+    BOARD_BASE = { total: sinal.total, maiorId: sinal.maiorId, ultimaAlteracao: sinal.ultimaAlteracao };
     renderBoardMantendoRolagem();
   } catch (e) {
     // Falha de rede/sessão numa verificação em segundo plano não deve
